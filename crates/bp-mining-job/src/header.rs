@@ -62,6 +62,41 @@ pub fn meets_network_target(hash_le: &[u8; 32], n_bits: u32) -> bool {
 mod tests {
     use super::*;
 
+    /// Mainnet block 900000 as a node reports it: its header, hash and `nBits`.
+    const MAINNET_900000_HEADER: &str = "00a0ab20247d4d9f582f9750344cdf62c46d81d046be960340960100000000000000000070f96945530651135839d8adc3f40e595118ec74c7ad81a3d17bb022e554fb0c937f4268743702177ad05f92";
+    const MAINNET_900000_HASH: &str =
+        "000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a";
+    const MAINNET_900000_N_BITS: u32 = 0x1702_3774;
+
+    /// At a real network difficulty the block decision sits on the right side
+    /// of the target: a mainnet block is a block at its own `nBits`, not at
+    /// the tightest target below its hash, and not when read in the wrong
+    /// byte order.
+    #[test]
+    fn a_mainnet_block_is_a_block_exactly_at_its_own_target() {
+        use bitcoin::hashes::Hash;
+        use bitcoin::pow::Target;
+
+        let header: bitcoin::block::Header =
+            bitcoin::consensus::encode::deserialize_hex(MAINNET_900000_HEADER).unwrap();
+        assert_eq!(header.block_hash().to_string(), MAINNET_900000_HASH);
+        assert_eq!(header.bits.to_consensus(), MAINNET_900000_N_BITS);
+        let hash_le = header.block_hash().to_byte_array();
+
+        assert!(meets_network_target(&hash_le, MAINNET_900000_N_BITS));
+
+        let below = Target::from_le_bytes(hash_le).to_compact_lossy();
+        assert!(
+            Target::from_compact(below) < Target::from_le_bytes(hash_le),
+            "the compact target below the hash is strictly below it"
+        );
+        assert!(!meets_network_target(&hash_le, below.to_consensus()));
+
+        let mut reversed = hash_le;
+        reversed.reverse();
+        assert!(!meets_network_target(&reversed, MAINNET_900000_N_BITS));
+    }
+
     /// Any bit inside the mask may change, any bit outside may not.
     #[test]
     fn only_bip323_bits_may_be_rolled() {
