@@ -8,16 +8,10 @@
 use std::time::Duration;
 
 use bitcoin::Network;
-use bp_mining_job::{
-    build_mining_job_from_tdp, merkle_root_from_coinbase, MiningJob, PayoutEntry,
-    TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN,
-};
+use bp_mining_job::{build_mining_job_from_tdp, PayoutEntry, EXTRANONCE_SLOT_LEN};
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
-use bp_share::Target;
 use bp_template_distribution::{TdpConfig, TdpHandle};
-use bp_test_support::{
-    brute_force_nonce, deterministic_p2wpkh_regtest, poll_for_height, wait_for_paired_template,
-};
+use bp_test_support::{deterministic_p2wpkh_regtest, poll_for_height, wait_for_paired_template};
 
 /// BIP-173 test-vector regtest P2WPKH; validation only needs a well-formed script.
 const MINER_ADDR: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -88,15 +82,7 @@ async fn run_block_acceptance_case(payouts: Vec<PayoutEntry>, pool_identifier: &
 
     let (template, prev_hash) = wait_for_paired_template(&mut rx).await;
 
-    let coinbase_template = TdpCoinbaseTemplate {
-        coinbase_prefix: &template.coinbase_prefix,
-        coinbase_tx_version: template.coinbase_tx_version,
-        coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: template.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &template.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
+    let coinbase_template = bp_test_support::coinbase_template_of(&template);
     let job = build_mining_job_from_tdp(
         Network::Regtest,
         &payouts,
@@ -109,32 +95,8 @@ async fn run_block_acceptance_case(payouts: Vec<PayoutEntry>, pool_identifier: &
 
     let en1 = [0u8; 4];
     let en2 = [0u8; 8];
-    let coinbase_hash = job.coinbase_txid_with_extranonce(&en1, &en2);
-    let merkle_root = merkle_root_from_coinbase(&coinbase_hash, &template.merkle_path);
-    let target = Target::from_le_bytes(prev_hash.target);
-
-    let nonce = brute_force_nonce(
-        template.version,
-        &prev_hash.prev_hash,
-        &merkle_root,
-        prev_hash.header_timestamp,
-        prev_hash.n_bits,
-        &target,
-    )
-    .expect("must find a valid nonce within 1M tries on regtest");
-
-    let witness_coinbase = job.witness_coinbase_with_extranonce(&en1, &en2);
     let before_height = node.current_height().await.expect("current_height");
-
-    tdp.submit_solution(
-        template.template_id,
-        template.version,
-        prev_hash.header_timestamp,
-        nonce,
-        witness_coinbase,
-    )
-    .await
-    .expect("submit_solution");
+    bp_test_support::solve_and_submit(&tdp, &template, &prev_hash, &job).await;
 
     // submit_solution is fire-and-forget; core processes it asynchronously.
     let after_height = poll_for_height(&node, before_height + 1, Duration::from_secs(20))
@@ -149,7 +111,7 @@ async fn run_block_acceptance_case(payouts: Vec<PayoutEntry>, pool_identifier: &
 
     {
         use bitcoin::consensus::Decodable;
-        let non_witness = decode_non_witness_with_extranonce(&job, &en1, &en2);
+        let non_witness = bp_test_support::non_witness_coinbase(&job, &en1, &en2);
         let tx = bitcoin::Transaction::consensus_decode(&mut non_witness.as_slice())
             .expect("coinbase must round-trip through rust-bitcoin");
         // payouts.len() user outputs + 1 TDP-provided witness commit.
@@ -164,17 +126,6 @@ async fn run_block_acceptance_case(payouts: Vec<PayoutEntry>, pool_identifier: &
 
     tdp.shutdown().expect("TDP clean shutdown");
     node.shutdown().await.expect("regtest clean shutdown");
-}
-
-/// Non-witness coinbase: prefix + extranonce slot + suffix.
-fn decode_non_witness_with_extranonce(job: &MiningJob, en1: &[u8; 4], en2: &[u8; 8]) -> Vec<u8> {
-    let mut out =
-        Vec::with_capacity(job.coinbase_prefix().len() + 12 + job.coinbase_suffix().len());
-    out.extend_from_slice(job.coinbase_prefix());
-    out.extend_from_slice(en1);
-    out.extend_from_slice(en2);
-    out.extend_from_slice(job.coinbase_suffix());
-    out
 }
 
 // Every address→script branch, validated by core rather than the pool's own encoder.
@@ -266,15 +217,7 @@ async fn coinbase_with_all_5_address_types_accepted_by_core() {
         },
     ];
 
-    let coinbase_template = TdpCoinbaseTemplate {
-        coinbase_prefix: &template.coinbase_prefix,
-        coinbase_tx_version: template.coinbase_tx_version,
-        coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: template.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &template.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
+    let coinbase_template = bp_test_support::coinbase_template_of(&template);
     let job = build_mining_job_from_tdp(
         Network::Regtest,
         &payouts,
@@ -291,7 +234,7 @@ async fn coinbase_with_all_5_address_types_accepted_by_core() {
     {
         use bitcoin::consensus::Decodable;
         use bitcoin::{Address, Network as BNet};
-        let non_witness = decode_non_witness_with_extranonce(&job, &en1, &en2);
+        let non_witness = bp_test_support::non_witness_coinbase(&job, &en1, &en2);
         let tx = bitcoin::Transaction::consensus_decode(&mut non_witness.as_slice())
             .expect("coinbase must round-trip");
         // 5 payout outs + 1 TDP-provided witness-commitment OP_RETURN.
@@ -321,30 +264,8 @@ async fn coinbase_with_all_5_address_types_accepted_by_core() {
         }
     }
 
-    let coinbase_hash = job.coinbase_txid_with_extranonce(&en1, &en2);
-    let merkle_root = merkle_root_from_coinbase(&coinbase_hash, &template.merkle_path);
-    let target = Target::from_le_bytes(prev_hash.target);
-    let nonce = brute_force_nonce(
-        template.version,
-        &prev_hash.prev_hash,
-        &merkle_root,
-        prev_hash.header_timestamp,
-        prev_hash.n_bits,
-        &target,
-    )
-    .expect("must find a valid nonce on regtest");
-
-    let witness_coinbase = job.witness_coinbase_with_extranonce(&en1, &en2);
     let before_height = node.current_height().await.expect("current_height");
-    tdp.submit_solution(
-        template.template_id,
-        template.version,
-        prev_hash.header_timestamp,
-        nonce,
-        witness_coinbase,
-    )
-    .await
-    .expect("submit_solution");
+    bp_test_support::solve_and_submit(&tdp, &template, &prev_hash, &job).await;
 
     let after_height = poll_for_height(&node, before_height + 1, Duration::from_secs(20))
         .await

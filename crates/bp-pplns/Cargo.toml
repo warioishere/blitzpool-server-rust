@@ -26,5 +26,5 @@ bp-regtest-harness = { workspace = true }
 bp-mining-job = { workspace = true }
 bp-template-distribution = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-# Mempool-fill RPC params for the reservation regtest.
+# Mempool-fill RPC params for the coinbase reservation regtest.
 serde_json = { workspace = true }

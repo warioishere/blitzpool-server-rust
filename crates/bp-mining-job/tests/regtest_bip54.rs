@@ -10,13 +10,12 @@ use std::time::Duration;
 use bitcoin::consensus::Decodable;
 use bitcoin::Network;
 use bp_mining_job::{
-    build_mining_job_from_tdp, check_coinbase_bip54, decode_bip34_height,
-    merkle_root_from_coinbase, PayoutEntry, TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN,
+    build_mining_job_from_tdp, check_coinbase_bip54, decode_bip34_height, PayoutEntry,
+    EXTRANONCE_SLOT_LEN,
 };
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
-use bp_share::Target;
 use bp_template_distribution::{TdpConfig, TdpHandle};
-use bp_test_support::{brute_force_nonce, poll_for_height, wait_for_paired_template};
+use bp_test_support::{poll_for_height, wait_for_paired_template};
 
 const MINER_ADDR: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
@@ -73,15 +72,7 @@ async fn coinbase_from_core31_template_is_bip54_compliant_and_accepted() {
         address: MINER_ADDR.to_string(),
         sats: 5_000_000_000,
     }];
-    let coinbase_template = TdpCoinbaseTemplate {
-        coinbase_prefix: &template.coinbase_prefix,
-        coinbase_tx_version: template.coinbase_tx_version,
-        coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: template.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &template.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
+    let coinbase_template = bp_test_support::coinbase_template_of(&template);
     let job = build_mining_job_from_tdp(
         Network::Regtest,
         &payouts,
@@ -94,11 +85,7 @@ async fn coinbase_from_core31_template_is_bip54_compliant_and_accepted() {
 
     let en1 = [0u8; 4];
     let en2 = [0u8; 8];
-    let mut non_witness = Vec::new();
-    non_witness.extend_from_slice(job.coinbase_prefix());
-    non_witness.extend_from_slice(&en1);
-    non_witness.extend_from_slice(&en2);
-    non_witness.extend_from_slice(job.coinbase_suffix());
+    let non_witness = bp_test_support::non_witness_coinbase(&job, &en1, &en2);
 
     check_coinbase_bip54(&non_witness, block_height)
         .expect("pool-built coinbase must satisfy BIP-54");
@@ -121,30 +108,8 @@ async fn coinbase_from_core31_template_is_bip54_compliant_and_accepted() {
         "coinbase witness-stripped size must not be exactly 64 bytes"
     );
 
-    let coinbase_hash = job.coinbase_txid_with_extranonce(&en1, &en2);
-    let merkle_root = merkle_root_from_coinbase(&coinbase_hash, &template.merkle_path);
-    let target = Target::from_le_bytes(prev_hash.target);
-    let nonce = brute_force_nonce(
-        template.version,
-        &prev_hash.prev_hash,
-        &merkle_root,
-        prev_hash.header_timestamp,
-        prev_hash.n_bits,
-        &target,
-    )
-    .expect("must find a valid nonce within 1M tries on regtest");
-
-    let witness_coinbase = job.witness_coinbase_with_extranonce(&en1, &en2);
     let before_height = node.current_height().await.expect("current_height");
-    tdp.submit_solution(
-        template.template_id,
-        template.version,
-        prev_hash.header_timestamp,
-        nonce,
-        witness_coinbase,
-    )
-    .await
-    .expect("submit_solution");
+    bp_test_support::solve_and_submit(&tdp, &template, &prev_hash, &job).await;
 
     let after_height = poll_for_height(&node, before_height + 1, Duration::from_secs(20))
         .await

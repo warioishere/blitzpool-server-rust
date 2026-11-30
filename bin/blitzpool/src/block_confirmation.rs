@@ -479,20 +479,16 @@ mod declared_block_booking_regtest {
     use bitcoin::consensus::Decodable;
     use bitcoin::Network;
     use bp_common::{AddressId, Sats};
-    use bp_mining_job::{
-        build_mining_job_from_tdp, merkle_root_from_coinbase, PayoutEntry, TdpCoinbaseTemplate,
-        EXTRANONCE_SLOT_LEN,
-    };
+    use bp_mining_job::PayoutEntry;
     use bp_pplns::DEFAULT_MIN_PAYOUT_SATS;
     use bp_pplns_engine::config::PplnsEngineConfig;
     use bp_pplns_engine::engine::PplnsEngine;
     use bp_pplns_engine::window::NetworkDifficulty;
     use bp_regtest_harness::{RegtestConfig, RegtestNode};
-    use bp_share::Target;
+
     use bp_template_distribution::{NewTemplate, TdpConfig, TdpHandle};
     use bp_test_support::{
-        brute_force_nonce, connect_pg_or_skip, connect_redis_in_range_or_skip, poll_for_height,
-        redis_db, wait_for_paired_template,
+        connect_pg_or_skip, connect_redis_in_range_or_skip, redis_db, wait_for_paired_template,
     };
 
     /// One logical DB per test inside this binary's range; 0..=16 are taken by
@@ -522,18 +518,6 @@ mod declared_block_booking_regtest {
             fee_percent: 1.5,
             min_payout_sats: Sats(DEFAULT_MIN_PAYOUT_SATS as i64),
             ..PplnsEngineConfig::new(AddressId::new(fee_addr.to_string()).expect("fee addr"))
-        }
-    }
-
-    fn coinbase_template_from(t: &NewTemplate) -> TdpCoinbaseTemplate<'_> {
-        TdpCoinbaseTemplate {
-            coinbase_prefix: &t.coinbase_prefix,
-            coinbase_tx_version: t.coinbase_tx_version,
-            coinbase_tx_input_sequence: t.coinbase_tx_input_sequence,
-            coinbase_tx_value_remaining: t.coinbase_tx_value_remaining,
-            coinbase_tx_outputs: &t.coinbase_tx_outputs,
-            coinbase_tx_outputs_count: t.coinbase_tx_outputs_count,
-            coinbase_tx_locktime: t.coinbase_tx_locktime,
         }
     }
 
@@ -780,44 +764,17 @@ mod declared_block_booking_regtest {
             payouts: &[PayoutEntry],
             fingerprint: [u8; 32],
         ) -> (u32, Vec<u8>) {
-            let job = build_mining_job_from_tdp(
-                Network::Regtest,
+            let accepted = bp_test_support::mine_and_submit_payouts(
+                node,
+                tdp,
+                template,
+                prev_hash,
                 payouts,
-                &coinbase_template_from(template),
                 "jdp-booking-regtest",
-                EXTRANONCE_SLOT_LEN,
                 fingerprint,
             )
-            .expect("build_mining_job_from_tdp");
-            let (en1, en2) = ([0u8; 4], [0u8; 8]);
-            let merkle_root = merkle_root_from_coinbase(
-                &job.coinbase_txid_with_extranonce(&en1, &en2),
-                &template.merkle_path,
-            );
-            let nonce = brute_force_nonce(
-                template.version,
-                &prev_hash.prev_hash,
-                &merkle_root,
-                prev_hash.header_timestamp,
-                prev_hash.n_bits,
-                &Target::from_le_bytes(prev_hash.target),
-            )
-            .expect("regtest-target nonce within 1M tries");
-            let witness_coinbase = job.witness_coinbase_with_extranonce(&en1, &en2);
-            let before = node.current_height().await.expect("current_height");
-            tdp.submit_solution(
-                template.template_id,
-                template.version,
-                prev_hash.header_timestamp,
-                nonce,
-                witness_coinbase.clone(),
-            )
-            .await
-            .expect("submit_solution");
-            let height = poll_for_height(node, before + 1, Duration::from_secs(20))
-                .await
-                .expect("bitcoin-core must accept the block");
-            (height, witness_coinbase)
+            .await;
+            (accepted.height, accepted.witness_coinbase)
         }
 
         fn sink(&self) -> TdpBlockSubmissionSink {

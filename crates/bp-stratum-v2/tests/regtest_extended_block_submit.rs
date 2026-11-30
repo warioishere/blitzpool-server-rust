@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use bitcoin::Network;
 use bp_jobs_lifecycle::LifecycleConfig;
-use bp_mining_job::{
-    build_mining_job_from_tdp, merkle_root_from_coinbase, PayoutEntry, TdpCoinbaseTemplate,
-};
+use bp_mining_job::{build_mining_job_from_tdp, merkle_root_from_coinbase, PayoutEntry};
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
 use bp_share::{sha256d, Difficulty, Target};
 use bp_stratum_v2::mining::channel::ChannelState;
@@ -109,15 +107,7 @@ async fn run_block_submit_case(miner_extranonce_size: u8, rolled_version_bits: u
     let job_difficulty = Difficulty(1.0e-18);
     let full_extranonce_size = extranonce_prefix.len() + miner_extranonce_size as usize;
 
-    let coinbase_template = TdpCoinbaseTemplate {
-        coinbase_prefix: &template.coinbase_prefix,
-        coinbase_tx_version: template.coinbase_tx_version,
-        coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: template.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &template.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
+    let coinbase_template = bp_test_support::coinbase_template_of(&template);
     let payouts = vec![PayoutEntry {
         address: MINER_ADDR.to_string(),
         sats: 5_000_000_000,

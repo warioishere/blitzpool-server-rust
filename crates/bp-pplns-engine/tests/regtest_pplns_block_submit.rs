@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use bitcoin::Network;
 use bp_common::{AddressId, Sats};
-use bp_mining_job::{
-    build_mining_job_from_tdp, PayoutEntry, TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN,
-};
+use bp_mining_job::{build_mining_job_from_tdp, PayoutEntry, EXTRANONCE_SLOT_LEN};
 use bp_pplns::DEFAULT_MIN_PAYOUT_SATS;
 use bp_pplns_engine::config::PplnsEngineConfig;
 use bp_pplns_engine::engine::PplnsEngine;
@@ -354,18 +352,6 @@ fn test_engine_config(fee_addr: &str) -> PplnsEngineConfig {
 #[allow(dead_code)]
 fn _force_addr_id(_: AddressId) {}
 
-fn coinbase_template_from(t: &NewTemplate) -> TdpCoinbaseTemplate<'_> {
-    TdpCoinbaseTemplate {
-        coinbase_prefix: &t.coinbase_prefix,
-        coinbase_tx_version: t.coinbase_tx_version,
-        coinbase_tx_input_sequence: t.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: t.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &t.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: t.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: t.coinbase_tx_locktime,
-    }
-}
-
 const REDIS_TEST_DB_LEDGER: u8 = 2;
 
 /// The ledger books exactly what the accepted coinbase paid, via the job's
@@ -456,7 +442,7 @@ async fn ledger_books_exactly_what_the_accepted_coinbase_paid() {
         .collect();
 
     // The fingerprint is the identity a found block books through.
-    let coinbase_template = coinbase_template_from(&template);
+    let coinbase_template = bp_test_support::coinbase_template_of(&template);
     let job = build_mining_job_from_tdp(
         Network::Regtest,
         &payouts,

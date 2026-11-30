@@ -118,20 +118,28 @@ pub struct AcceptedBlock {
     pub block_hash_hex: String,
 }
 
-/// Mines `payouts` over `template` and requires the tip to move by one: a
-/// rejected solution raises no error, the tip just stays. `fingerprint` is the
-/// distribution's settlement identity (`[0u8; 32]` when the test does not
-/// settle). Zero extranonces; tests expecting a reject drive the pieces themselves.
-pub async fn mine_and_submit_payouts(
-    node: &RegtestNode,
-    tdp: &bp_template_distribution::TdpHandle,
-    template: &NewTemplate,
-    prev_hash: &SetNewPrevHash,
-    payouts: &[bp_mining_job::PayoutEntry],
-    pool_identifier: &str,
-    fingerprint: [u8; 32],
-) -> AcceptedBlock {
-    let coinbase_template = bp_mining_job::TdpCoinbaseTemplate {
+/// `n` deterministic mainnet P2WPKH addresses. `tag` fills the rest of the
+/// key seed, which keeps one test file's set apart from another's and the
+/// seed off the all-zero key.
+pub fn mainnet_p2wpkh_addresses(n: usize, tag: &[u8; 24]) -> Vec<String> {
+    use bitcoin::secp256k1::{Secp256k1, SecretKey};
+    use bitcoin::{Address, CompressedPublicKey, KnownHrp};
+    let secp = Secp256k1::new();
+    (0..n)
+        .map(|i| {
+            let mut seed = [0u8; 32];
+            seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            seed[8..].copy_from_slice(tag);
+            let sk = SecretKey::from_slice(&seed).expect("non-zero seed");
+            let pk = CompressedPublicKey(sk.public_key(&secp));
+            Address::p2wpkh(&pk, KnownHrp::Mainnet).to_string()
+        })
+        .collect()
+}
+
+/// The coinbase fields of a template, the way the job builder takes them.
+pub fn coinbase_template_of(template: &NewTemplate) -> bp_mining_job::TdpCoinbaseTemplate<'_> {
+    bp_mining_job::TdpCoinbaseTemplate {
         coinbase_prefix: &template.coinbase_prefix,
         coinbase_tx_version: template.coinbase_tx_version,
         coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
@@ -139,17 +147,50 @@ pub async fn mine_and_submit_payouts(
         coinbase_tx_outputs: &template.coinbase_tx_outputs,
         coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
         coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
-    let job = bp_mining_job::build_mining_job_from_tdp(
-        bitcoin::Network::Regtest,
-        payouts,
-        &coinbase_template,
-        pool_identifier,
-        bp_mining_job::EXTRANONCE_SLOT_LEN,
-        fingerprint,
-    )
-    .expect("build_mining_job_from_tdp");
+    }
+}
 
+/// The job's coinbase without witness data: prefix, extranonce slot, suffix.
+pub fn non_witness_coinbase(
+    job: &bp_mining_job::MiningJob,
+    en1: &[u8; 4],
+    en2: &[u8; 8],
+) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(job.coinbase_prefix().len() + 12 + job.coinbase_suffix().len());
+    out.extend_from_slice(job.coinbase_prefix());
+    out.extend_from_slice(en1);
+    out.extend_from_slice(en2);
+    out.extend_from_slice(job.coinbase_suffix());
+    out
+}
+
+/// BIP-141 weight of the job's coinbase: three times the non-witness bytes
+/// plus the witness serialisation.
+pub fn coinbase_weight_wu(job: &bp_mining_job::MiningJob) -> u32 {
+    let en1 = [0u8; 4];
+    let en2 = [0u8; 8];
+    let non_witness = non_witness_coinbase(job, &en1, &en2).len() as u32;
+    let witness = job.witness_coinbase_with_extranonce(&en1, &en2).len() as u32;
+    non_witness.saturating_mul(3).saturating_add(witness)
+}
+
+/// A solution as it went to bitcoin-core.
+pub struct SubmittedSolution {
+    pub nonce: u32,
+    pub merkle_root: [u8; 32],
+    pub witness_coinbase: Vec<u8>,
+}
+
+/// Finds a nonce for `job` over `template` with zero extranonces and submits
+/// the solution. Does not wait for the tip: a rejected solution raises no
+/// error, so the caller checks the height.
+pub async fn solve_and_submit(
+    tdp: &bp_template_distribution::TdpHandle,
+    template: &NewTemplate,
+    prev_hash: &SetNewPrevHash,
+    job: &bp_mining_job::MiningJob,
+) -> SubmittedSolution {
     let en1 = [0u8; 4];
     let en2 = [0u8; 8];
     let coinbase_txid = job.coinbase_txid_with_extranonce(&en1, &en2);
@@ -165,9 +206,7 @@ pub async fn mine_and_submit_payouts(
         &target,
     )
     .expect("must find a regtest-target-matching nonce within 1M tries");
-
     let witness_coinbase = job.witness_coinbase_with_extranonce(&en1, &en2);
-    let before_height = node.current_height().await.expect("current_height");
     tdp.submit_solution(
         template.template_id,
         template.version,
@@ -177,6 +216,38 @@ pub async fn mine_and_submit_payouts(
     )
     .await
     .expect("submit_solution");
+    SubmittedSolution {
+        nonce,
+        merkle_root,
+        witness_coinbase,
+    }
+}
+
+/// Mines `payouts` over `template` and requires the tip to move by one: a
+/// rejected solution raises no error, the tip just stays. `fingerprint` is the
+/// distribution's settlement identity (`[0u8; 32]` when the test does not
+/// settle). Zero extranonces; tests expecting a reject drive the pieces themselves.
+pub async fn mine_and_submit_payouts(
+    node: &RegtestNode,
+    tdp: &bp_template_distribution::TdpHandle,
+    template: &NewTemplate,
+    prev_hash: &SetNewPrevHash,
+    payouts: &[bp_mining_job::PayoutEntry],
+    pool_identifier: &str,
+    fingerprint: [u8; 32],
+) -> AcceptedBlock {
+    let job = bp_mining_job::build_mining_job_from_tdp(
+        bitcoin::Network::Regtest,
+        payouts,
+        &coinbase_template_of(template),
+        pool_identifier,
+        bp_mining_job::EXTRANONCE_SLOT_LEN,
+        fingerprint,
+    )
+    .expect("build_mining_job_from_tdp");
+
+    let before_height = node.current_height().await.expect("current_height");
+    let solution = solve_and_submit(tdp, template, prev_hash, &job).await;
 
     let height = poll_for_height(node, before_height + 1, Duration::from_secs(20))
         .await
@@ -192,17 +263,17 @@ pub async fn mine_and_submit_payouts(
     let header_bytes = build_block_header(
         template.version as i32,
         &prev_hash.prev_hash,
-        &merkle_root,
+        &solution.merkle_root,
         prev_hash.header_timestamp,
         prev_hash.n_bits,
-        nonce,
+        solution.nonce,
     );
     let mut hash = bp_share::sha256d(&header_bytes);
     hash.reverse();
 
     AcceptedBlock {
         height,
-        witness_coinbase,
+        witness_coinbase: solution.witness_coinbase,
         block_hash_hex: hex_lower(&hash),
     }
 }

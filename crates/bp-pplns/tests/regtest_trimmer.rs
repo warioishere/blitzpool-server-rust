@@ -4,7 +4,7 @@
 //! real `bitcoin-node` regtest: cut math, the §4 payout vector, the serialized
 //! coinbase weight staying within the budget (so the per-address weight table
 //! must match real output sizes), and core accepting the block. The mempool is
-//! empty, so core's reservation does not bind here; `regtest_budget_autoscale`
+//! empty, so core's reservation does not bind here; `regtest_coinbase_reservation`
 //! covers a reservation that does.
 
 use std::collections::HashMap;
@@ -12,16 +12,12 @@ use std::time::Duration;
 
 use bitcoin::Network;
 use bp_common::{AddressId, Sats};
-use bp_mining_job::{
-    build_mining_job_from_tdp, merkle_root_from_coinbase, PayoutEntry, TdpCoinbaseTemplate,
-    EXTRANONCE_SLOT_LEN,
-};
+use bp_mining_job::{build_mining_job_from_tdp, PayoutEntry, EXTRANONCE_SLOT_LEN};
 use bp_pplns::{build_weight_distribution, WeightDistributionInput, WithheldValue};
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
-use bp_share::Target;
 use bp_template_distribution::{TdpConfig, TdpHandle};
+use bp_test_support::poll_for_height;
 use bp_test_support::wait_for_any_paired_template as wait_for_paired_template;
-use bp_test_support::{brute_force_nonce, poll_for_height};
 
 /// Default coinbase weight budget used across all three scenarios (50 000 WU).
 const BUDGET: u32 = 50_000;
@@ -256,19 +252,10 @@ async fn run_trim_scenario(
         .collect();
 
     // ── Build MiningJob ─────────────────────────────────────────────────
-    let coinbase_template = TdpCoinbaseTemplate {
-        coinbase_prefix: &template.coinbase_prefix,
-        coinbase_tx_version: template.coinbase_tx_version,
-        coinbase_tx_input_sequence: template.coinbase_tx_input_sequence,
-        coinbase_tx_value_remaining: template.coinbase_tx_value_remaining,
-        coinbase_tx_outputs: &template.coinbase_tx_outputs,
-        coinbase_tx_outputs_count: template.coinbase_tx_outputs_count,
-        coinbase_tx_locktime: template.coinbase_tx_locktime,
-    };
     let job = build_mining_job_from_tdp(
         TEST_NETWORK,
         &payouts,
-        &coinbase_template,
+        &bp_test_support::coinbase_template_of(&template),
         pool_identifier,
         EXTRANONCE_SLOT_LEN,
         dist.fingerprint,
@@ -276,45 +263,12 @@ async fn run_trim_scenario(
     .expect("build_mining_job_from_tdp must succeed with the cut payouts");
 
     // ── Measure the actual serialised coinbase weight ───────────────────
-    // BIP-141 weight = (non-witness × 3) + total.
-    let en1 = [0u8; 4];
-    let en2 = [0u8; 8];
-    let witness_bytes = job.witness_coinbase_with_extranonce(&en1, &en2);
-    let non_witness_bytes = decode_non_witness_with_extranonce(&job, &en1, &en2);
-    let coinbase_weight_wu = (non_witness_bytes.len() as u32)
-        .saturating_mul(3)
-        .saturating_add(witness_bytes.len() as u32);
-    eprintln!(
-        "[{pool_identifier}] coinbase weight {coinbase_weight_wu} WU \
-         (non-witness {} bytes, witness {} bytes) — budget {BUDGET} WU",
-        non_witness_bytes.len(),
-        witness_bytes.len()
-    );
+    let coinbase_weight_wu = bp_test_support::coinbase_weight_wu(&job);
+    eprintln!("[{pool_identifier}] coinbase weight {coinbase_weight_wu} WU — budget {BUDGET} WU");
 
     // ── Brute-force a nonce + submit via TDP ────────────────────────────
-    let coinbase_hash = job.coinbase_txid_with_extranonce(&en1, &en2);
-    let merkle_root = merkle_root_from_coinbase(&coinbase_hash, &template.merkle_path);
-    let target = Target::from_le_bytes(prev_hash.target);
-    let nonce = brute_force_nonce(
-        template.version,
-        &prev_hash.prev_hash,
-        &merkle_root,
-        prev_hash.header_timestamp,
-        prev_hash.n_bits,
-        &target,
-    )
-    .expect("must find a valid nonce on regtest");
-
     let before_height = node.current_height().await.expect("current_height");
-    tdp.submit_solution(
-        template.template_id,
-        template.version,
-        prev_hash.header_timestamp,
-        nonce,
-        witness_bytes,
-    )
-    .await
-    .expect("submit_solution");
+    bp_test_support::solve_and_submit(&tdp, &template, &prev_hash, &job).await;
 
     let after_height = poll_for_height(&node, before_height + 1, Duration::from_secs(20))
         .await
@@ -335,25 +289,11 @@ async fn run_trim_scenario(
 
 // ── Miner-list generators ───────────────────────────────────────────────
 
-/// Generate `n` deterministic P2WPKH addresses from fixed seeds.
+/// `n` deterministic P2WPKH addresses. Mainnet HRP: see [`FEE_ADDR`].
 fn generate_p2wpkh_miners(n: usize) -> Vec<AddressId> {
-    use bitcoin::secp256k1::{Secp256k1, SecretKey};
-    use bitcoin::{Address, CompressedPublicKey, KnownHrp};
-    let secp = Secp256k1::new();
-    (0..n)
-        .map(|i| {
-            let mut seed = [0u8; 32];
-            // The fixed tag avoids the all-zero secret key, invalid in secp256k1.
-            seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
-            seed[8..16].copy_from_slice(b"p2wpkh01");
-            seed[16..24].copy_from_slice(b"pplns-tr");
-            seed[24..32].copy_from_slice(b"immer-rt");
-            let sk = SecretKey::from_slice(&seed).expect("non-zero seed");
-            let pk = CompressedPublicKey(sk.public_key(&secp));
-            // Mainnet HRP: see [`FEE_ADDR`] doc-comment for rationale.
-            AddressId::new(Address::p2wpkh(&pk, KnownHrp::Mainnet).to_string())
-                .expect("valid P2WPKH address")
-        })
+    bp_test_support::mainnet_p2wpkh_addresses(n, b"p2wpkh01pplns-trimmer-rt")
+        .into_iter()
+        .map(|a| AddressId::new(a).expect("valid P2WPKH address"))
         .collect()
 }
 
@@ -393,20 +333,4 @@ fn generate_mixed_p2wpkh_p2tr_miners(n: usize) -> Vec<AddressId> {
         }
     }
     mixed
-}
-
-// ── Helpers ─────────────────────────────────────────────────────────────
-
-fn decode_non_witness_with_extranonce(
-    job: &bp_mining_job::MiningJob,
-    en1: &[u8; 4],
-    en2: &[u8; 8],
-) -> Vec<u8> {
-    let mut out =
-        Vec::with_capacity(job.coinbase_prefix().len() + 12 + job.coinbase_suffix().len());
-    out.extend_from_slice(job.coinbase_prefix());
-    out.extend_from_slice(en1);
-    out.extend_from_slice(en2);
-    out.extend_from_slice(job.coinbase_suffix());
-    out
 }
