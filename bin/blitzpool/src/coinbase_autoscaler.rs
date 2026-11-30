@@ -285,4 +285,123 @@ mod tests {
             assert_eq!(seed_band(&cfg), None);
         }
     }
+
+    /// The persisted value reaches the seed only through the gate: the same
+    /// key gives the clamped value with the autoscaler on and the floor with
+    /// it off. A missing key and a value that is not a budget give the floor.
+    #[tokio::test]
+    async fn the_boot_budget_is_read_from_redis_behind_the_gate() {
+        use bp_test_support::{connect_redis_in_range_or_skip, redis_db};
+        use redis::AsyncCommands;
+        let Some(mut redis) = connect_redis_in_range_or_skip(redis_db::BLITZPOOL_BIN_2, 8).await
+        else {
+            return;
+        };
+        assert_eq!(boot_budget(&autoscaling(), &mut redis).await, FLOOR);
+
+        write_coinbase_budget(&mut redis, BUDGET_KEY, 150_000)
+            .await
+            .expect("persist");
+        assert_eq!(boot_budget(&autoscaling(), &mut redis).await, 150_000);
+        assert_eq!(boot_budget(&pplns(None), &mut redis).await, FLOOR);
+
+        write_coinbase_budget(&mut redis, BUDGET_KEY, CEILING + 1)
+            .await
+            .expect("persist");
+        assert_eq!(boot_budget(&autoscaling(), &mut redis).await, CEILING);
+
+        let _: () = redis.set(BUDGET_KEY, "not-a-budget").await.expect("set");
+        assert!(
+            read_coinbase_budget(&mut redis, BUDGET_KEY).await.is_err(),
+            "precondition: the value does not read as a budget"
+        );
+        assert_eq!(boot_budget(&autoscaling(), &mut redis).await, FLOOR);
+    }
+
+    /// A raise moves the trimmer only once the TDP worker took the request
+    /// into its queue; a cut moves it first, whatever happens to the request.
+    /// With a live TDP both take effect and persist. With a stopped one, whose
+    /// queue is closed, the raise leaves budget and key alone and the cut
+    /// still lowers and persists. Spawning the engine reads no Postgres row.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[allow(clippy::print_stderr)]
+    async fn an_aborted_raise_leaves_the_trimmer_alone_and_a_cut_lowers_it_anyway() {
+        use bp_common::AddressId;
+        use bp_pplns_engine::config::PplnsEngineConfig;
+        use bp_pplns_engine::window::NetworkDifficulty;
+        use bp_regtest_harness::{RegtestConfig, RegtestNode};
+        use bp_template_distribution::TdpConfig;
+        use bp_test_support::{connect_redis_in_range_or_skip, redis_db};
+
+        let regtest_cfg = RegtestConfig::default();
+        if !regtest_cfg.is_available() {
+            eprintln!(
+                "skipping autoscaler apply-order regtest — {}",
+                regtest_cfg.unavailable_reason()
+            );
+            return;
+        }
+        let Some(mut redis) = connect_redis_in_range_or_skip(redis_db::BLITZPOOL_BIN_2, 9).await
+        else {
+            return;
+        };
+
+        let fee_addr = bp_test_support::deterministic_p2wpkh_regtest([0xA5; 32]);
+        let engine = PplnsEngine::spawn(
+            PplnsEngineConfig {
+                coinbase_weight_budget: FLOOR,
+                dust_sweep_enabled: false,
+                ..PplnsEngineConfig::new(AddressId::new(fee_addr).expect("fee addr"))
+            },
+            redis.clone(),
+            crate::test_fixtures::unconnected_pool(),
+            NetworkDifficulty::new(1_000.0),
+        )
+        .await
+        .expect("PplnsEngine::spawn");
+        let live = engine.coinbase_budget();
+        assert_eq!(
+            live.get(),
+            FLOOR,
+            "precondition: the engine starts at the floor"
+        );
+
+        let node = RegtestNode::start_with(regtest_cfg)
+            .await
+            .expect("regtest start");
+        node.generate_to_self(101).await.expect("mine for IBD-exit");
+        let tdp = TdpHandle::spawn(
+            TdpConfig::new(node.ipc_socket_path())
+                .with_coinbase_constraints(bp_mining_job::coinbase_constraints_for_budget(FLOOR)),
+        )
+        .expect("TdpHandle::spawn");
+        let persisted = |mut redis: ConnectionManager| async move {
+            read_coinbase_budget(&mut redis, BUDGET_KEY)
+                .await
+                .expect("read")
+        };
+
+        // Live TDP: both directions take effect.
+        apply_budget(80_000, &live, &engine, &tdp, &mut redis).await;
+        assert_eq!(live.get(), 80_000);
+        assert_eq!(persisted(redis.clone()).await, Some(80_000));
+        apply_budget(60_000, &live, &engine, &tdp, &mut redis).await;
+        assert_eq!(live.get(), 60_000);
+        assert_eq!(persisted(redis.clone()).await, Some(60_000));
+
+        // Stopped TDP: its request channel is closed, so every request fails.
+        tdp.shutdown().expect("tdp shutdown");
+        apply_budget(90_000, &live, &engine, &tdp, &mut redis).await;
+        assert_eq!(
+            live.get(),
+            60_000,
+            "an aborted raise leaves the trimmer alone"
+        );
+        assert_eq!(persisted(redis.clone()).await, Some(60_000));
+        apply_budget(55_000, &live, &engine, &tdp, &mut redis).await;
+        assert_eq!(live.get(), 55_000, "a cut lowers the trimmer regardless");
+        assert_eq!(persisted(redis.clone()).await, Some(55_000));
+
+        node.shutdown().await.ok();
+    }
 }

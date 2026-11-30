@@ -23,3 +23,11 @@ pub(crate) fn pplns_config() -> PplnsConfig {
         coinbase_autoscale: None,
     }
 }
+
+/// A Postgres pool that never connects, for code paths that take a pool and
+/// read no row.
+pub(crate) fn unconnected_pool() -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://postgres@127.0.0.1:1/none")
+        .expect("lazy pool")
+}

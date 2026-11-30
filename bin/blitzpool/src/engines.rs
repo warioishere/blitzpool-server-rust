@@ -192,11 +192,7 @@ async fn spawn_pplns(
         info!("pplns: disabled (no [pplns] table in config)");
         return Ok(None);
     };
-    let mut engine_cfg = to_pplns_engine_config(toml_cfg, cfg.network)?;
-    // The trimmer starts at the budget the default TDP stream reserved for.
-    if let Some(seed) = handles.pplns_budget_seed {
-        engine_cfg.coinbase_weight_budget = seed;
-    }
+    let engine_cfg = to_pplns_engine_config(toml_cfg, cfg.network, handles.pplns_budget_seed)?;
     let net_diff = bootstrap_network_difficulty(handles).await;
     info!(
         net_diff = %net_diff.get(),
@@ -217,9 +213,14 @@ async fn spawn_pplns(
     Ok(Some(engine))
 }
 
+/// `budget_seed` is the budget the default TDP stream reserved for, in a
+/// process that has that stream: the trimmer starts there rather than at the
+/// config floor. The floor is what gets validated, with or without a seed, so
+/// every process refuses the same config.
 fn to_pplns_engine_config(
     cfg: &TomlPplnsConfig,
     network: bp_config::Network,
+    budget_seed: Option<u32>,
 ) -> Result<PplnsEngineConfig, EngineError> {
     let base = PplnsEngineConfig {
         fee_percent: cfg.fee_percent,
@@ -231,7 +232,10 @@ fn to_pplns_engine_config(
         bucket_shares: cfg.bucket_shares,
         ..PplnsEngineConfig::new(mode_fee_address("pplns", &cfg.fee_address, network)?)
     };
-    let validated = base.try_new()?;
+    let mut validated = base.try_new()?;
+    if let Some(seed) = budget_seed {
+        validated.coinbase_weight_budget = seed;
+    }
     Ok(validated)
 }
 
@@ -727,11 +731,33 @@ mod tests {
         )
     }
 
-    /// The config-on path reads no row, so a pool that never connects does.
-    fn unconnected_pool() -> sqlx::PgPool {
-        sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://postgres@127.0.0.1:1/none")
-            .expect("lazy pool")
+    /// The seed replaces the config floor as the budget the engine's trimmer
+    /// starts with; without one the floor stands.
+    #[test]
+    fn the_pplns_trimmer_starts_at_the_seed_budget_when_there_is_one() {
+        let cfg = parse_cfg(&format!("{NO_PPLNS_CFG}\n{}", pplns_section(MAINNET_ADDR)));
+        let pplns = cfg.pplns.as_ref().unwrap();
+        let floor = pplns.coinbase_weight_budget;
+        let live_budget = |seed| {
+            let engine_cfg = to_pplns_engine_config(pplns, cfg.network, seed).expect("config");
+            bp_pplns_engine::distribution::DistributionConfig::from_engine_config(&engine_cfg)
+                .coinbase_weight_budget
+                .get()
+        };
+        assert_eq!(live_budget(None), floor);
+        assert_eq!(live_budget(Some(floor + 50_000)), floor + 50_000);
+
+        // A floor below the minimum is refused whether or not a seed covers it.
+        let too_low = TomlPplnsConfig {
+            coinbase_weight_budget: 1,
+            ..pplns.clone()
+        };
+        for seed in [None, Some(floor)] {
+            assert!(
+                to_pplns_engine_config(&too_low, cfg.network, seed).is_err(),
+                "seed {seed:?}"
+            );
+        }
     }
 
     /// Each mode refuses a fee address of another network at boot, and takes
@@ -747,15 +773,16 @@ mod tests {
         };
 
         let ok = parse_cfg(&format!("{NO_PPLNS_CFG}\n{}", pplns_section(MAINNET_ADDR)));
-        to_pplns_engine_config(ok.pplns.as_ref().unwrap(), ok.network).expect("pplns: mainnet");
+        to_pplns_engine_config(ok.pplns.as_ref().unwrap(), ok.network, None)
+            .expect("pplns: mainnet");
         let bad = parse_cfg(&format!("{NO_PPLNS_CFG}\n{}", pplns_section(TESTNET_ADDR)));
         refused(
-            to_pplns_engine_config(bad.pplns.as_ref().unwrap(), bad.network).map(|_| ()),
+            to_pplns_engine_config(bad.pplns.as_ref().unwrap(), bad.network, None).map(|_| ()),
             "pplns",
         );
         // Blank is no address either.
         let blank = parse_cfg(&format!("{NO_PPLNS_CFG}\n{}", pplns_section("")));
-        match to_pplns_engine_config(blank.pplns.as_ref().unwrap(), blank.network) {
+        match to_pplns_engine_config(blank.pplns.as_ref().unwrap(), blank.network, None) {
             Err(EngineError::InvalidFeeAddress {
                 section: "pplns",
                 value,
@@ -800,16 +827,18 @@ mod tests {
             "{NO_PPLNS_CFG}\n{}",
             blockparty_section(MAINNET_ADDR, 1.5, 5_000)
         ));
-        assert!(blockparty_payouts(&ok, &unconnected_pool())
-            .await
-            .expect("blockparty: mainnet")
-            .is_some());
+        assert!(
+            blockparty_payouts(&ok, &crate::test_fixtures::unconnected_pool())
+                .await
+                .expect("blockparty: mainnet")
+                .is_some()
+        );
         let bad = parse_cfg(&format!(
             "{NO_PPLNS_CFG}\n{}",
             blockparty_section(TESTNET_ADDR, 1.5, 5_000)
         ));
         refused(
-            blockparty_payouts(&bad, &unconnected_pool())
+            blockparty_payouts(&bad, &crate::test_fixtures::unconnected_pool())
                 .await
                 .map(|_| ()),
             "blockparty",
@@ -834,19 +863,28 @@ mod tests {
                 blockparty_section(MAINNET_ADDR, fee_percent, min_payout_sats)
             ))
         };
-        let built = blockparty_payouts(&build(1.5, 5_000), &unconnected_pool())
-            .await
-            .expect("sane values boot")
-            .expect("configured");
+        let built = blockparty_payouts(
+            &build(1.5, 5_000),
+            &crate::test_fixtures::unconnected_pool(),
+        )
+        .await
+        .expect("sane values boot")
+        .expect("configured");
         assert_eq!(built.fee_percent(), 1.5);
 
-        match blockparty_payouts(&build(-1.0, 5_000), &unconnected_pool()).await {
+        match blockparty_payouts(
+            &build(-1.0, 5_000),
+            &crate::test_fixtures::unconnected_pool(),
+        )
+        .await
+        {
             Err(EngineError::BlockpartyConfig(
                 bp_pplns::FeePayoutBudgetError::InvalidFeePercent { .. },
             )) => {}
             other => panic!("expected InvalidFeePercent, got {:?}", other.map(|_| ())),
         }
-        match blockparty_payouts(&build(1.5, 100), &unconnected_pool()).await {
+        match blockparty_payouts(&build(1.5, 100), &crate::test_fixtures::unconnected_pool()).await
+        {
             Err(EngineError::BlockpartyConfig(
                 bp_pplns::FeePayoutBudgetError::MinPayoutBelowDust { value: 100, .. },
             )) => {}
