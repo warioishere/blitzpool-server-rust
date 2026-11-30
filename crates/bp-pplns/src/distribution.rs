@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use bp_common::{AddressId, Sats};
 use bp_share::weights_fingerprint_from_parts;
 
-use crate::weight::{
+use crate::coinbase_weight::{
     is_valid_payout_address, output_weight_for_address, BUDGET_SAFETY_MARGIN_WU,
     CUT_RESERVED_WEIGHT, DUST_LIMIT_SATS, MAX_FINDER_BONUS_PPM,
 };
@@ -447,7 +447,7 @@ pub fn build_weight_distribution(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weight::{budget_for_outputs, COINBASE_OUTPUT_WEIGHT};
+    use crate::coinbase_weight::{budget_for_outputs, COINBASE_OUTPUT_WEIGHT};
 
     fn addr(s: &str) -> AddressId {
         AddressId::new(s.to_string()).expect("valid test address")
@@ -496,13 +496,13 @@ mod tests {
     #[test]
     fn the_member_ceiling_is_what_the_blockspace_cut_publishes() {
         for budget in [
-            crate::weight::MIN_COINBASE_WEIGHT_BUDGET,
+            crate::coinbase_weight::MIN_COINBASE_WEIGHT_BUDGET,
             1_500,
             2_000,
             5_000,
             10_000,
         ] {
-            let ceiling = crate::weight::max_coinbase_outputs(budget) as usize;
+            let ceiling = crate::coinbase_weight::max_coinbase_outputs(budget) as usize;
             // Both fees must land on the same ceiling, because the pool
             // output exists either way.
             for fee_percent in [0.0, 1.5] {
@@ -1540,7 +1540,7 @@ mod tests {
     /// output; one WU less would hand the pool the whole block.
     #[test]
     fn the_smallest_accepted_budget_still_publishes_a_worst_case_output() {
-        use crate::weight::{validate_fee_payout_budget, MIN_COINBASE_WEIGHT_BUDGET};
+        use crate::coinbase_weight::{validate_fee_payout_budget, MIN_COINBASE_WEIGHT_BUDGET};
         const P2TR: &str = "bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297";
         assert_eq!(
             output_weight_for_address(P2TR),

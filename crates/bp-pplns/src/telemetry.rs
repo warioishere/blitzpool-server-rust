@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Distribution telemetry. The satoshi allocation itself is the ext 0x0003
-//! §4 weight formula in [`crate::weights`].
+//! §4 weight formula in [`crate::distribution`].
 
 /// Per-distribution weight-budget pressure, consumed by the coinbase-budget
 /// autoscaler. Utilization = `desired_weight / effective_budget`: at ≥ 1.0 the
