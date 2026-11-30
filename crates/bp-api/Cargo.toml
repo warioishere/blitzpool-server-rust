@@ -16,7 +16,6 @@ bp-common = { workspace = true }
 bp-db = { workspace = true }
 bp-client-live = { workspace = true }
 bp-pplns-engine = { workspace = true }
-bp-coinbase-snapshot = { workspace = true }
 bp-group-solo-engine = { workspace = true }
 bp-group-mgmt = { workspace = true }
 bp-group-mgmt-engine = { workspace = true }

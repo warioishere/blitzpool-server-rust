@@ -192,7 +192,7 @@ impl DistributionBuilder {
         self.inputs_cache.clear();
     }
 
-    /// The budget handle the autoscaler driver observes and writes.
+    /// The budget handle the autoscaler's driver and follower write.
     pub fn live_budget(&self) -> LiveBudget {
         self.config.coinbase_weight_budget.clone()
     }

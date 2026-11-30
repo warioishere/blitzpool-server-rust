@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::response_cache::{JsonBytes, TtlKind};
-use crate::state::{AppState, SharedState};
+use crate::state::SharedState;
 
 pub(crate) fn routes() -> Router<SharedState> {
     Router::new()
@@ -277,8 +277,9 @@ async fn fees(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
                 let engine = require_pplns(&s)?;
                 let group_solo = s.group_solo.as_ref().map(|g| g.config());
                 let cfg = engine.config();
-                let coinbase_weight_budget =
-                    live_pplns_budget(&s, cfg.coinbase_weight_budget).await;
+                // The budget the engine cuts at: the config value while it
+                // is fixed, the autoscaled one otherwise.
+                let coinbase_weight_budget = engine.coinbase_budget().get();
                 // The blockspace cut's worst-case ceiling at this budget. The
                 // adaptive field has no mixed-type estimate behind it and
                 // reports the same value.
@@ -315,31 +316,6 @@ async fn fees(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
         )
         .await?;
     Ok(JsonBytes(bytes))
-}
-
-/// The PPLNS coinbase weight budget in force: with the autoscaler on, the live
-/// value another process persists in Redis. Otherwise, or when the key is
-/// missing or unreadable, the config budget (a leftover key would be stale).
-async fn live_pplns_budget(state: &AppState, config_budget: u32) -> u32 {
-    if state.pplns_budget_ceiling.is_none() {
-        return config_budget;
-    }
-    let Some(mut redis) = state.redis.clone() else {
-        return config_budget;
-    };
-    match bp_coinbase_snapshot::read_coinbase_budget(
-        &mut redis,
-        bp_coinbase_snapshot::PPLNS_COINBASE_BUDGET_KEY,
-    )
-    .await
-    {
-        Ok(Some(live)) => live,
-        Ok(None) => config_budget,
-        Err(err) => {
-            tracing::warn!(%err, "pplns fees: live budget unreadable; reporting the config budget");
-            config_budget
-        }
-    }
 }
 
 // ─── /api/pplns/distribution ──────────────────────────────────────
@@ -554,58 +530,6 @@ async fn address_history(
 mod tests {
     use super::*;
     use serde_json::Value;
-
-    /// The fees endpoint reports the live budget only while the autoscaler is on.
-    #[tokio::test]
-    async fn live_budget_is_read_only_while_the_autoscaler_is_on() {
-        use redis::AsyncCommands;
-
-        let Some(mut redis) =
-            bp_test_support::connect_redis_in_range_or_skip(bp_test_support::redis_db::API, 0)
-                .await
-        else {
-            return;
-        };
-        const CONFIG_BUDGET: u32 = 50_000;
-        const LIVE_BUDGET: u32 = 123_456;
-        bp_coinbase_snapshot::write_coinbase_budget(
-            &mut redis,
-            bp_coinbase_snapshot::PPLNS_COINBASE_BUDGET_KEY,
-            LIVE_BUDGET,
-        )
-        .await
-        .expect("seed live budget");
-
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused@127.0.0.1/unused")
-            .expect("lazy pool");
-        let mut state = AppState::new(pool, "0.0.0");
-        state.redis = Some(redis.clone());
-
-        state.pplns_budget_ceiling = None;
-        assert_eq!(
-            live_pplns_budget(&state, CONFIG_BUDGET).await,
-            CONFIG_BUDGET,
-            "autoscaler off: a stored budget is stale and must be ignored"
-        );
-
-        state.pplns_budget_ceiling = Some(200_000);
-        assert_eq!(
-            live_pplns_budget(&state, CONFIG_BUDGET).await,
-            LIVE_BUDGET,
-            "autoscaler on: the live budget is the one in force"
-        );
-
-        let _: () = redis
-            .del(bp_coinbase_snapshot::PPLNS_COINBASE_BUDGET_KEY)
-            .await
-            .expect("del");
-        assert_eq!(
-            live_pplns_budget(&state, CONFIG_BUDGET).await,
-            CONFIG_BUDGET,
-            "autoscaler on but nothing persisted yet: the config budget stands"
-        );
-    }
 
     #[test]
     fn fees_response_reports_the_autoscale_ceiling() {

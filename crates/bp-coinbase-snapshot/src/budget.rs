@@ -6,8 +6,8 @@
 
 use redis::{aio::ConnectionManager, AsyncCommands, RedisError};
 
-/// Redis key of the PPLNS live budget. The autoscaler writes it; the API
-/// reads it to report the ceiling the running coinbase actually has.
+/// Redis key of the PPLNS live budget. The autoscaler's driver writes it;
+/// the API, which builds distributions without the driver, follows it.
 pub const PPLNS_COINBASE_BUDGET_KEY: &str = "pplns:coinbase_budget";
 
 /// Persist the live budget. Overwrites any prior value; no expiry.

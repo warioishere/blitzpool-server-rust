@@ -32,9 +32,8 @@ pub struct AppState {
     pub redis: Option<RedisConn>,
     pub pplns: Option<Arc<PplnsEngine>>,
     /// `max_weight_budget` of `[pplns.coinbase_autoscale]` while it is enabled:
-    /// the PPLNS budget in force is then the live value the autoscaler
-    /// persists, not the configured floor, and never above this ceiling.
-    /// `None` while the budget is fixed.
+    /// the engine's live budget then moves between the configured floor and
+    /// this ceiling. `None` while the budget is fixed.
     pub pplns_budget_ceiling: Option<u32>,
     pub group_solo: Option<Arc<GroupSoloEngine>>,
     pub group_service: Option<Arc<GroupService>>,

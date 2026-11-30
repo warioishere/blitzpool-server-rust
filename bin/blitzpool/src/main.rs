@@ -913,18 +913,32 @@ async fn main() -> ExitCode {
         tracing::info!("stream summary: no stream role (read-only process — serves from Postgres)");
     }
 
-    // JDP and the coinbase-budget autoscaler need the TDP feed. `jdp` stays a
-    // disabled handle without it, so shutdown is uniform.
-    let (jdp, autoscaler) = if is_front {
+    // The process holding the PPLNS TDP stream drives the coinbase budget.
+    // The API builds distributions for its block preview without that
+    // stream, so it follows the persisted value. No other role builds one.
+    let budget_side = match front_tdp.as_ref() {
+        Some((tdp, _)) => Some(coinbase_autoscaler::BudgetSide::Driver(tdp)),
+        None if is_api => Some(coinbase_autoscaler::BudgetSide::Follower),
+        None => None,
+    };
+    let autoscaler = match budget_side {
+        Some(side) => {
+            coinbase_autoscaler::maybe_spawn(
+                cfg.pplns.as_ref(),
+                engines.pplns.as_ref(),
+                side,
+                &handles.redis,
+            )
+            .await
+        }
+        None => None,
+    };
+
+    // JDP needs the TDP feed. It stays a disabled handle without it, so
+    // shutdown is uniform.
+    let jdp = if is_front {
         match front_tdp {
             Some((tdp_handle, jdp_ledger_booker)) => {
-                let autoscaler = coinbase_autoscaler::maybe_spawn(
-                    cfg.pplns.as_ref(),
-                    engines.pplns.as_ref(),
-                    &tdp_handle,
-                    &handles.redis,
-                )
-                .await;
                 // Supplies declared transactions the pool's templates already
                 // carry. Spawned before jdp::spawn so it subscribes before the
                 // first NewTemplate.
@@ -958,17 +972,17 @@ async fn main() -> ExitCode {
                         return ExitCode::from(9);
                     }
                 };
-                (jdp, autoscaler)
+                jdp
             }
             None => {
                 tracing::warn!(
                     "jdp spawn: TDP not available (--skip-tdp); JDP listener will not bind."
                 );
-                (jdp::JdpHandles::disabled_for_init(), None)
+                jdp::JdpHandles::disabled_for_init()
             }
         }
     } else {
-        (jdp::JdpHandles::disabled_for_init(), None)
+        jdp::JdpHandles::disabled_for_init()
     };
     log_jdp_summary(&jdp, is_front, cfg.sv2.jdp_enabled);
 

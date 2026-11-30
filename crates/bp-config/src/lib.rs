@@ -578,7 +578,8 @@ pub struct CoinbaseAutoscaleConfig {
     /// Minimum seconds between two budget changes.
     #[serde(default = "default_autoscale_cooldown_secs")]
     pub cooldown_secs: u64,
-    /// How often the driver samples utilization + evaluates (seconds).
+    /// How often the driver samples utilization + evaluates, and how often a
+    /// follower process reads the persisted budget (seconds).
     #[serde(default = "default_autoscale_sample_interval_secs")]
     pub sample_interval_secs: u64,
 }

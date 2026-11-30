@@ -7,7 +7,10 @@
 //! the request to core is only queued when the trimmer moves, so until the
 //! template built under the larger reservation reaches a connection, a job
 //! can pair the previous template with the larger cut. The value persists in
-//! Redis.
+//! Redis. A process that builds PPLNS distributions without holding
+//! bitcoin-core's reservation (the API, for its block preview) runs the
+//! follower instead, which keeps its
+//! engine at the persisted value so it cuts where the driver's process does.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -25,14 +28,14 @@ use bp_pplns_engine::autoscale::{AutoscaleDecision, AutoscaleParams, Autoscaler,
 use bp_pplns_engine::engine::PplnsEngine;
 use bp_template_distribution::TdpHandle;
 
-/// Shutdown handle for the spawned driver task.
+/// Shutdown handle for the spawned driver or follower task.
 pub(crate) struct AutoscalerHandle {
     cancel_tx: watch::Sender<bool>,
     join: JoinHandle<()>,
 }
 
 impl AutoscalerHandle {
-    /// Signal the driver to stop and await its exit.
+    /// Signal the task to stop and await its exit.
     pub(crate) async fn shutdown(self) {
         let _ = self.cancel_tx.send(true);
         let _ = self.join.await;
@@ -141,16 +144,25 @@ pub(crate) async fn boot_budget(pplns: &PplnsConfig, redis: &mut ConnectionManag
     budget_seed(&band, persisted)
 }
 
-/// Gate + spawn the autoscaler. Returns `None` (budget stays fixed at
-/// `coinbase_weight_budget`) when the feature is off or misconfigured. A
-/// misconfig is logged but **never fatal**: a bad threshold must not stop
-/// mining; the fixed budget is the safe fallback. The gate is
-/// [`PplnsConfig::active_autoscale`], the same one [`boot_budget`] seeds from.
-/// The engine exists exactly when `[pplns]` does.
+/// Which side of the autoscaler a process runs.
+pub(crate) enum BudgetSide<'a> {
+    /// Holds the PPLNS TDP stream, so it moves the budget and bitcoin-core's
+    /// reservation together.
+    Driver(&'a TdpHandle),
+    /// Builds PPLNS distributions without that stream, so it follows the
+    /// persisted value.
+    Follower,
+}
+
+/// Gate + spawn this process's side of the autoscaler. Returns `None` (budget stays fixed at `coinbase_weight_budget`) when
+/// the feature is off or misconfigured. A misconfig is logged but **never
+/// fatal**: a bad threshold must not stop mining; the fixed budget is the safe
+/// fallback. The gate is [`PplnsConfig::active_autoscale`], the same one
+/// [`boot_budget`] seeds from. The engine exists exactly when `[pplns]` does.
 pub(crate) async fn maybe_spawn(
     pplns_cfg: Option<&PplnsConfig>,
     engine: Option<&PplnsEngine>,
-    tdp: &TdpHandle,
+    side: BudgetSide<'_>,
     redis: &ConnectionManager,
 ) -> Option<AutoscalerHandle> {
     let (pplns_cfg, engine) = pplns_cfg.zip(engine)?;
@@ -163,7 +175,83 @@ pub(crate) async fn maybe_spawn(
         }
     };
     let floor = pplns_cfg.coinbase_weight_budget;
-    Some(spawn(auto_cfg, floor, engine.clone(), tdp.clone(), redis.clone()).await)
+    Some(match side {
+        BudgetSide::Driver(tdp) => {
+            spawn(auto_cfg, floor, engine.clone(), tdp.clone(), redis.clone()).await
+        }
+        BudgetSide::Follower => spawn_follower(
+            floor..=auto_cfg.max_weight_budget,
+            Duration::from_secs(auto_cfg.sample_interval_secs),
+            engine.clone(),
+            redis.clone(),
+        ),
+    })
+}
+
+/// Move the engine's live budget to the persisted value, clamped into `band`.
+/// A missing or unreadable key leaves the budget where it is: the driver
+/// writes the key only at its start and on a change.
+async fn follow_once(
+    band: &RangeInclusive<u32>,
+    live: &LiveBudget,
+    engine: &PplnsEngine,
+    redis: &mut ConnectionManager,
+) {
+    let persisted = match read_coinbase_budget(redis, BUDGET_KEY).await {
+        Ok(Some(persisted)) => persisted,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "autoscale: follower could not read the persisted budget");
+            return;
+        }
+    };
+    let budget = budget_seed(band, Some(persisted));
+    let current = live.get();
+    if budget != current {
+        live.set(budget);
+        engine.invalidate_distribution_cache();
+        info!(
+            current,
+            budget, "autoscale: follower adopted the persisted budget"
+        );
+    }
+}
+
+/// Spawn the follower task: [`follow_once`] at once and then every `interval`.
+fn spawn_follower(
+    band: RangeInclusive<u32>,
+    interval: Duration,
+    engine: PplnsEngine,
+    mut redis: ConnectionManager,
+) -> AutoscalerHandle {
+    let live = engine.coinbase_budget();
+    info!(
+        floor = *band.start(),
+        ceiling = *band.end(),
+        interval_secs = interval.as_secs(),
+        "autoscale: follower starting"
+    );
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let join = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                changed = cancel_rx.changed() => {
+                    if changed.is_err() || *cancel_rx.borrow() {
+                        break;
+                    }
+                }
+                // Inside the select, so a read Redis never answers cannot
+                // hold up shutdown; a dropped read leaves nothing behind.
+                _ = async {
+                    ticker.tick().await;
+                    follow_once(&band, &live, &engine, &mut redis).await;
+                } => {}
+            }
+        }
+    });
+    AutoscalerHandle { cancel_tx, join }
 }
 
 /// Persist the budget in force and spawn the driver task. The engine and
@@ -205,8 +293,8 @@ async fn spawn(
 
         loop {
             tokio::select! {
-                _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() {
+                changed = cancel_rx.changed() => {
+                    if changed.is_err() || *cancel_rx.borrow() {
                         break;
                     }
                 }
@@ -403,5 +491,96 @@ mod tests {
         assert_eq!(persisted(redis.clone()).await, Some(55_000));
 
         node.shutdown().await.ok();
+    }
+
+    /// The follower moves the engine to the persisted budget, clamped into
+    /// the band. A missing key and a value that does not read as a budget
+    /// leave the engine where it was. With the autoscaler off no follower
+    /// spawns, so a stored key is ignored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_follower_keeps_the_engine_at_the_persisted_budget() {
+        use bp_common::AddressId;
+        use bp_pplns_engine::config::PplnsEngineConfig;
+        use bp_pplns_engine::window::NetworkDifficulty;
+        use bp_test_support::{connect_redis_in_range_or_skip, redis_db};
+        use redis::AsyncCommands;
+
+        let Some(mut redis) = connect_redis_in_range_or_skip(redis_db::BLITZPOOL_BIN_2, 10).await
+        else {
+            return;
+        };
+        let fee_addr = bp_test_support::deterministic_p2wpkh_regtest([0xA6; 32]);
+        let engine = PplnsEngine::spawn(
+            PplnsEngineConfig {
+                coinbase_weight_budget: FLOOR,
+                dust_sweep_enabled: false,
+                ..PplnsEngineConfig::new(AddressId::new(fee_addr).expect("fee addr"))
+            },
+            redis.clone(),
+            crate::test_fixtures::unconnected_pool(),
+            NetworkDifficulty::new(1_000.0),
+        )
+        .await
+        .expect("PplnsEngine::spawn");
+        let live = engine.coinbase_budget();
+        let band = seed_band(&autoscaling()).expect("fixture is on");
+
+        // Nothing persisted: the engine keeps its own value.
+        follow_once(&band, &live, &engine, &mut redis).await;
+        assert_eq!(live.get(), FLOOR);
+
+        write_coinbase_budget(&mut redis, BUDGET_KEY, 150_000)
+            .await
+            .expect("persist");
+
+        // The spawned task: none with the autoscaler off, one that adopts the
+        // key at once with it on, and it stops when told to.
+        let off = pplns(None);
+        let none = maybe_spawn(Some(&off), Some(&engine), BudgetSide::Follower, &redis).await;
+        assert!(none.is_none(), "autoscaler off: no follower");
+        assert_eq!(live.get(), FLOOR, "a stored key is ignored while it is off");
+        let follower = maybe_spawn(
+            Some(&autoscaling()),
+            Some(&engine),
+            BudgetSide::Follower,
+            &redis,
+        )
+        .await
+        .expect("autoscaler on: a follower");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while live.get() != 150_000 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the follower adopts the persisted budget");
+        tokio::time::timeout(Duration::from_secs(5), follower.shutdown())
+            .await
+            .expect("the follower stops");
+
+        for (persisted, expected) in [(CEILING + 1, CEILING), (FLOOR - 1, FLOOR)] {
+            write_coinbase_budget(&mut redis, BUDGET_KEY, persisted)
+                .await
+                .expect("persist");
+            follow_once(&band, &live, &engine, &mut redis).await;
+            assert_eq!(live.get(), expected);
+        }
+        write_coinbase_budget(&mut redis, BUDGET_KEY, 120_000)
+            .await
+            .expect("persist");
+        follow_once(&band, &live, &engine, &mut redis).await;
+        assert_eq!(live.get(), 120_000);
+
+        let _: () = redis.set(BUDGET_KEY, "not-a-budget").await.expect("set");
+        assert!(
+            read_coinbase_budget(&mut redis, BUDGET_KEY).await.is_err(),
+            "precondition: the value does not read as a budget"
+        );
+        follow_once(&band, &live, &engine, &mut redis).await;
+        assert_eq!(live.get(), 120_000, "an unreadable value changes nothing");
+
+        let _: () = redis.del(BUDGET_KEY).await.expect("del");
+        follow_once(&band, &live, &engine, &mut redis).await;
+        assert_eq!(live.get(), 120_000, "a missing key changes nothing");
     }
 }

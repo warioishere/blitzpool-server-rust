@@ -204,8 +204,9 @@ impl PplnsEngine {
         Ok(())
     }
 
-    /// The live coinbase-weight-budget handle. The autoscaler driver clones
-    /// this to read pressure samples and write stepped values at runtime.
+    /// The live coinbase-weight-budget handle. The autoscaler's driver reads
+    /// pressure samples from it and writes stepped values; its follower
+    /// writes the persisted value; the API reports it.
     pub fn coinbase_budget(&self) -> crate::autoscale::LiveBudget {
         self.inner.distribution_builder.live_budget()
     }

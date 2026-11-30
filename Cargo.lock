@@ -663,7 +663,6 @@ dependencies = [
  "bp-blockparty",
  "bp-blockparty-engine",
  "bp-client-live",
- "bp-coinbase-snapshot",
  "bp-common",
  "bp-config",
  "bp-db",
