@@ -437,7 +437,7 @@ mod tests {
         let fee_addr = bp_test_support::deterministic_p2wpkh_regtest([0xA5; 32]);
         let engine = PplnsEngine::spawn(
             PplnsEngineConfig {
-                coinbase_weight_budget: FLOOR,
+                initial_coinbase_weight_budget: FLOOR,
                 dust_sweep_enabled: false,
                 ..PplnsEngineConfig::new(AddressId::new(fee_addr).expect("fee addr"))
             },
@@ -512,7 +512,7 @@ mod tests {
         let fee_addr = bp_test_support::deterministic_p2wpkh_regtest([0xA6; 32]);
         let engine = PplnsEngine::spawn(
             PplnsEngineConfig {
-                coinbase_weight_budget: FLOOR,
+                initial_coinbase_weight_budget: FLOOR,
                 dust_sweep_enabled: false,
                 ..PplnsEngineConfig::new(AddressId::new(fee_addr).expect("fee addr"))
             },

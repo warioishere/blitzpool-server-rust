@@ -24,9 +24,12 @@ pub struct PplnsEngineConfig {
     /// below that Bitcoin Core will not relay the output.
     pub min_payout_sats: Sats,
 
-    /// Weight units, handed to bitcoin-core over TDP; no `bitcoin.conf` knob
-    /// to keep in sync. Floored at `bp_pplns::MIN_COINBASE_WEIGHT_BUDGET`.
-    pub coinbase_weight_budget: u32,
+    /// Weight units the trimmer starts at, floored at
+    /// `bp_pplns::MIN_COINBASE_WEIGHT_BUDGET`. The autoscaler moves the budget
+    /// afterwards, so the current value is
+    /// [`PplnsEngine::coinbase_budget`](crate::engine::PplnsEngine::coinbase_budget),
+    /// never this field.
+    pub initial_coinbase_weight_budget: u32,
 
     /// `window_size = factor * network_difficulty`.
     pub window_factor: f64,
@@ -65,7 +68,7 @@ impl PplnsEngineConfig {
             fee_address,
             fee_percent: 0.0,
             min_payout_sats: Sats(DEFAULT_MIN_PAYOUT_SATS as i64),
-            coinbase_weight_budget: DEFAULT_COINBASE_WEIGHT_BUDGET,
+            initial_coinbase_weight_budget: DEFAULT_COINBASE_WEIGHT_BUDGET,
             window_factor: 4.0,
             snapshot_ttl_secs: 7_200,
             bucket_shares: crate::window::DEFAULT_BUCKET_SHARES,
@@ -83,7 +86,7 @@ impl PplnsEngineConfig {
         validate_fee_payout_budget(
             self.fee_percent,
             self.min_payout_sats.0,
-            self.coinbase_weight_budget,
+            self.initial_coinbase_weight_budget,
         )?;
         if self.bucket_shares == 0 {
             return Err(ConfigError::ZeroUnsignedField {
@@ -199,7 +202,7 @@ mod tests {
     #[test]
     fn weight_budget_below_minimum_rejects() {
         let cfg = PplnsEngineConfig {
-            coinbase_weight_budget: COINBASE_BASE_WEIGHT,
+            initial_coinbase_weight_budget: COINBASE_BASE_WEIGHT,
             ..valid()
         };
         let err = cfg.try_new().unwrap_err();

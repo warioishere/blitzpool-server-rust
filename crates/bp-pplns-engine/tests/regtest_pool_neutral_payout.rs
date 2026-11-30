@@ -469,7 +469,7 @@ fn test_engine_config(fee_addr: &str, coinbase_weight_budget: u32) -> PplnsEngin
         touch_flush_interval_secs: 3_600,
         fee_percent: 1.5,
         min_payout_sats: Sats(DEFAULT_MIN_PAYOUT_SATS as i64),
-        coinbase_weight_budget,
+        initial_coinbase_weight_budget: coinbase_weight_budget,
         ..PplnsEngineConfig::new(AddressId::new(fee_addr.to_string()).expect("fee addr valid"))
     }
 }

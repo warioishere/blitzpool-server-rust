@@ -78,7 +78,7 @@ impl DistributionConfig {
             fee_address: cfg.fee_address.clone(),
             fee_percent: cfg.fee_percent,
             min_payout_sats: cfg.min_payout_sats,
-            coinbase_weight_budget: LiveBudget::new(cfg.coinbase_weight_budget),
+            coinbase_weight_budget: LiveBudget::new(cfg.initial_coinbase_weight_budget),
             snapshot_ttl_secs: cfg.snapshot_ttl_secs,
         }
     }
@@ -346,7 +346,7 @@ mod tests {
     fn distribution_config_from_engine_config_carries_fields() {
         let engine_cfg = crate::config::PplnsEngineConfig {
             fee_percent: 2.5,
-            coinbase_weight_budget: 60_000,
+            initial_coinbase_weight_budget: 60_000,
             snapshot_ttl_secs: 1800,
             ..crate::config::PplnsEngineConfig::new(
                 AddressId::new("bc1qfee0000000000000000000000000").unwrap(),

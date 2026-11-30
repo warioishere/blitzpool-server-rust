@@ -225,7 +225,7 @@ fn to_pplns_engine_config(
     let base = PplnsEngineConfig {
         fee_percent: cfg.fee_percent,
         min_payout_sats: Sats(cfg.min_payout_sats),
-        coinbase_weight_budget: cfg.coinbase_weight_budget,
+        initial_coinbase_weight_budget: cfg.coinbase_weight_budget,
         min_difficulty: cfg.min_difficulty,
         dust_sweep_enabled: cfg.dust_sweep_enabled,
         abandoned_balance_days: cfg.abandoned_balance_days,
@@ -234,7 +234,7 @@ fn to_pplns_engine_config(
     };
     let mut validated = base.try_new()?;
     if let Some(seed) = budget_seed {
-        validated.coinbase_weight_budget = seed;
+        validated.initial_coinbase_weight_budget = seed;
     }
     Ok(validated)
 }
