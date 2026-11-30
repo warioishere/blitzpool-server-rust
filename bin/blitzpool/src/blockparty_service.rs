@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use bp_blockparty_engine::{BlockpartyPayouts, BlockpartyService, CoinbaseReservation};
-use bp_common::{AddressId, StreamKind};
-use bp_config::AppConfig;
+use bp_blockparty_engine::{BlockpartyPayouts, BlockpartyService};
+use bp_common::AddressId;
+use bp_config::BlockpartyConfig;
+use bp_pplns::max_coinbase_outputs;
 use bp_share_hook::{MiningModeResult, SharedAcceptedShare, SharedAcceptedShareSink};
 use thiserror::Error;
 use tracing::{info, warn};
 
-use crate::boot::FoundationHandles;
 use crate::group_service::SharedGroupService;
 
 #[derive(Debug, Error)]
@@ -32,10 +32,11 @@ pub(crate) struct SharedBlockparty {
 }
 
 /// The cache-carrying Blockparty service over `payouts`, for the roles in
-/// [`crate::membership::Membership`].
+/// [`crate::membership::Membership`]. The member ceiling is what the
+/// Blockparty stream's fixed reservation fits, from the same
+/// [`max_coinbase_outputs`] Group-Solo derives its ceiling with.
 pub(crate) async fn spawn(
-    cfg: &AppConfig,
-    foundation: &FoundationHandles,
+    bp_cfg: &BlockpartyConfig,
     payouts: &BlockpartyPayouts,
     group_service: &SharedGroupService,
 ) -> Result<SharedBlockparty, BlockpartySpawnError> {
@@ -43,26 +44,15 @@ pub(crate) async fn spawn(
     // source of truth — share the same handle the GroupService owns.
     let pplns_cache = group_service.service.address_cache();
 
-    // Size the reservation to a party's roster when it reaches Ready. The
-    // configured budget is the floor the stream booted with; without the
-    // Blockparty TDP stream (`--skip-tdp`) it stays fixed there.
-    let reservation: Option<Arc<dyn CoinbaseReservation>> = foundation
-        .alt_tdp
-        .get(&StreamKind::Blockparty)
-        .zip(cfg.blockparty.as_ref())
-        .map(|(tdp, bp_cfg)| {
-            Arc::new(crate::blockparty_reservation::TdpCoinbaseReservation::new(
-                tdp.clone(),
-                bp_cfg.coinbase_weight_budget,
-            )) as Arc<dyn CoinbaseReservation>
-        });
+    let max_members = max_coinbase_outputs(bp_cfg.coinbase_weight_budget);
+    info!(
+        coinbase_weight_budget = bp_cfg.coinbase_weight_budget,
+        max_members, "blockparty: member ceiling derived from the blockparty coinbase budget"
+    );
 
     info!("blockparty: loading routing cache");
-    let concrete = Arc::new(
-        BlockpartyService::load(payouts.clone(), pplns_cache)
-            .await?
-            .with_coinbase_reservation(reservation),
-    );
+    let concrete =
+        Arc::new(BlockpartyService::load(payouts.clone(), pplns_cache, max_members).await?);
     info!("blockparty: routing cache warm");
     // Stash the routing cache as a membership reader for the
     // GroupService bidirectional collision check.

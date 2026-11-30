@@ -14,6 +14,9 @@ use bp_group_mgmt_engine::{AddressCache, GroupService, NoopHooks};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+/// Member ceiling of the test service: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
+
 /// Each call from its own client IP, so the per-IP limit stays out of the
 /// way; [`patch_from`] pins one.
 async fn patch(
@@ -191,6 +194,7 @@ async fn a_blockparty_admin_sets_and_clears_the_coinbase_tag() {
                 },
             ),
             AddressCache::new(),
+            MAX_MEMBERS,
         )
         .await
         .expect("load blockparty service"),

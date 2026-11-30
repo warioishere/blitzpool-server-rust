@@ -131,7 +131,7 @@ fee_percent = 1.5
 fee_address = "CHANGE-ME"
 fee_percent = 1.5
 # min_payout_sats = 5000                 # optional: smaller splits go to the fee output
-# coinbase_weight_budget = 8000          # optional: ~40 members
+# coinbase_weight_budget = 8000          # optional: ~40 members, the most a party can have
 
 # ── Email (verification, invitations) ────────────────────────────────
 [smtp]

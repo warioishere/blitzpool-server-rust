@@ -193,9 +193,8 @@ async fn sv1_blockparty_connection_routes_to_blockparty_stream_and_block_accepte
     assert_routed_and_landed(BLOCKPARTY, &outcome);
 }
 
-/// 40 P2TR members fit the 8 000-WU Blockparty floor alone. Blockparty has no
-/// member cap and raises its reservation as a party grows, but that raise
-/// reaches templates a TDP cycle late, so a realistic party must not need it.
+/// 40 P2TR members fit the 8 000-WU Blockparty reservation, which is fixed:
+/// a party cannot grow past what it fits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sv1_blockparty_max_size_multi_output_coinbase_accepted() {
     let Some(node) = start_node_or_skip(BLOCKPARTY, "max-size multi-output").await else {

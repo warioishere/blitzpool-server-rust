@@ -14,6 +14,9 @@ use bp_group_mgmt_engine::{AddressCache, GroupService, NoopHooks};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Member ceiling of the test service: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
+
 async fn call(
     app: &axum::Router,
     uri: &str,
@@ -127,6 +130,7 @@ async fn blockparty_admin_check() {
                 },
             ),
             AddressCache::new(),
+            MAX_MEMBERS,
         )
         .await
         .expect("load blockparty service"),

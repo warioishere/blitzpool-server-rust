@@ -146,7 +146,7 @@ Configuration is **TOML-first** (parsed by `bp-config`), grouped into sections �
 | `[pplns.coinbase_autoscale]` | Optional; `enabled`, `max_weight_budget` (ceiling), `up/down_threshold`, `step_factor`, debounce, cooldown, `sample_interval_secs` |
 | `[pplns]` / `[group_solo]` (Team Mining) / `[blockparty]` | Presence switches the mode on; absent means off. Solo is always on |
 | `[solo]` / `[pplns]` / `[group_solo]` / `[blockparty]` `.fee_address` + `.fee_percent` | Each mode's own pool fee (optional on Solo) |
-| `[solo]` / `[group_solo]` / `[blockparty]` `.coinbase_weight_budget` | Per-mode fixed alt-stream reservations (Team Mining default 10 000 WU ≈ 50 members) |
+| `[solo]` / `[group_solo]` / `[blockparty]` `.coinbase_weight_budget` | Per-mode fixed alt-stream reservations (Team Mining default 10 000 WU ≈ 50 members, Blockparty default 8 000 WU ≈ 40). For Team Mining and Blockparty this is also the member ceiling: a join past what it fits is refused |
 | `--roles` / `BLITZPOOL_ROLES` | Deployment topology override (front/api/payout/stats/notify) |
 
 Schema is applied via **sqlx migrations run at boot** (advisory-locked + idempotent, so every process in a split can run them safely). Postgres + Redis are required — there is no SQLite path. Upstream SV2-stack dependency pins and bump strategy live in [`UPSTREAM_DEPS.md`](UPSTREAM_DEPS.md).

@@ -217,6 +217,7 @@ impl From<bp_blockparty_engine::BlockpartyServiceError> for ApiError {
             | B::AdminCannotRejoin
             | B::AdminCannotBeRemoved
             | B::NotEditable
+            | B::BlockpartyFull
             | B::InvalidState => StatusCode::CONFLICT,
             B::InvalidName
             | B::InvalidAddress

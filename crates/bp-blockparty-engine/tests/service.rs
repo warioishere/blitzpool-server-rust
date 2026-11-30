@@ -6,12 +6,8 @@
 //! the routing cache staying in lockstep with the DB.
 
 use bp_blockparty::BlockpartyStatus;
-use std::sync::Arc;
-
-use async_trait::async_trait;
 use bp_blockparty_engine::{
     BlockpartyPayoutConfig, BlockpartyPayouts, BlockpartyService, BlockpartyServiceError,
-    CoinbaseReservation,
 };
 use bp_common::{AddressId, Sats};
 use bp_group_mgmt_engine::{AddressCache as PplnsAddressCache, OpenInviteTtl};
@@ -22,17 +18,8 @@ fn addr(s: &str) -> AddressId {
     AddressId::new(s).expect("test address")
 }
 
-/// Records every `ensure_capacity_for_members` call.
-struct RecordingReservation {
-    calls: Arc<std::sync::Mutex<Vec<usize>>>,
-}
-
-#[async_trait]
-impl CoinbaseReservation for RecordingReservation {
-    async fn ensure_capacity_for_members(&self, member_count: usize) {
-        self.calls.lock().expect("poisoned").push(member_count);
-    }
-}
+/// Member ceiling of [`svc`]: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
 
 fn config() -> BlockpartyPayoutConfig {
     BlockpartyPayoutConfig {
@@ -43,9 +30,14 @@ fn config() -> BlockpartyPayoutConfig {
 }
 
 async fn svc(pool: &PgPool) -> BlockpartyService {
+    svc_with_ceiling(pool, MAX_MEMBERS).await
+}
+
+async fn svc_with_ceiling(pool: &PgPool, max_members: u64) -> BlockpartyService {
     BlockpartyService::load(
         BlockpartyPayouts::new(pool.clone(), config()),
         PplnsAddressCache::new(),
+        max_members,
     )
     .await
     .expect("load blockparty service")
@@ -742,56 +734,54 @@ async fn name_collision_rejects_second_create() {
     cleanup(&pool, name, admin_b).await;
 }
 
+/// The ceiling counts every member, the admin included: with room for two,
+/// the admin and one joiner fit and the next join is refused without a row.
 #[tokio::test]
-async fn ready_transition_sizes_coinbase_reservation_to_roster() {
+async fn a_full_party_refuses_another_member() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;
     };
-    let name = "bp-test-reservation-9";
-    let admin = "bc1qadminresv9";
-    let bob = "bc1qbobresv9";
+    let name = "bp-test-full-9";
+    let admin = "bc1qadminfull9";
+    let bob = "bc1qbobfull9";
+    let carol = "bc1qcarolfull9";
     cleanup(&pool, name, admin).await;
-    let _ = sqlx::query("DELETE FROM blockparty_member WHERE address = $1")
-        .bind(bob)
-        .execute(&pool)
-        .await;
-
+    for member in [bob, carol] {
+        let _ = sqlx::query("DELETE FROM blockparty_member WHERE address = $1")
+            .bind(member)
+            .execute(&pool)
+            .await;
+        bp_test_support::seed_verified_email(&pool, member, "test@example.test").await;
+    }
     bp_test_support::seed_verified_email(&pool, admin, "test@example.test").await;
-    bp_test_support::seed_verified_email(&pool, bob, "test@example.test").await;
-    let calls = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
-    let svc = BlockpartyService::load(
-        BlockpartyPayouts::new(pool.clone(), config()),
-        PplnsAddressCache::new(),
-    )
-    .await
-    .expect("load blockparty service")
-    .with_coinbase_reservation(Some(Arc::new(RecordingReservation {
-        calls: calls.clone(),
-    })));
+    let svc = svc_with_ceiling(&pool, 2).await;
 
     let create = svc.create_group(name, admin, 5_000).await.expect("create");
-    let bob_token = join_with_split(&svc, create.group.id, &create.admin_token, bob, 5_000).await;
+    let link = svc
+        .create_join_link(
+            create.group.id,
+            OpenInviteTtl::SevenDays,
+            Some(&create.admin_token),
+        )
+        .await
+        .expect("create_join_link");
 
-    // Still confirming: the hook fires only at ready.
-    assert!(
-        calls.lock().unwrap().is_empty(),
-        "reservation hook must not fire before the party is Ready"
-    );
+    // Control: the second member still fits.
+    svc.join_via_link(&link, bob).await.expect("bob fits");
 
-    // Ready with admin + bob: the hook gets exactly 2 members.
-    confirm(&svc, create.group.id, bob, &bob_token).await;
-    let g = svc.get_group(create.group.id).await.unwrap().unwrap();
-    assert_eq!(g.status, BlockpartyStatus::Ready);
-
-    let recorded = calls.lock().unwrap().clone();
+    let err = svc
+        .join_via_link(&link, carol)
+        .await
+        .expect_err("the party is full");
     assert!(
-        !recorded.is_empty(),
-        "→ Ready must size the coinbase reservation"
+        matches!(err, BlockpartyServiceError::BlockpartyFull),
+        "{err:?}"
     );
-    assert!(
-        recorded.iter().all(|&n| n == 2),
-        "reservation must be sized to the exact 2-member roster; recorded {recorded:?}"
-    );
+    assert_eq!(err.code(), "blockparty-full");
+    let members = bp_db::list_blockparty_members_for_group(&pool, create.group.id)
+        .await
+        .expect("members");
+    assert_eq!(members.len(), 2, "the refused join wrote no member row");
 
     cleanup(&pool, name, admin).await;
 }

@@ -24,6 +24,9 @@ use bp_test_support::{
 };
 use sqlx::PgPool;
 
+/// Member ceiling of the test service: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blockparty_ready_party_pays_members_and_history_is_idempotent() {
     let regtest_cfg = RegtestConfig::default();
@@ -220,6 +223,7 @@ async fn service(pg: &PgPool, fee_address: &str) -> Arc<BlockpartyService> {
                 },
             ),
             PplnsAddressCache::new(),
+            MAX_MEMBERS,
         )
         .await
         .expect("load blockparty service"),

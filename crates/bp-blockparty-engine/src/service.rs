@@ -25,16 +25,6 @@ use bp_common::now_ms;
 
 // ─── Config + result types ─────────────────────────────────────────
 
-/// Re-sizes the Blockparty coinbase reservation at `Confirming → Ready`,
-/// when the roster becomes routable. High-water only. A raise reaches
-/// templates one TDP cycle late, so `[blockparty].coinbase_weight_budget`
-/// must already cover a realistic party; this is only headroom.
-#[async_trait::async_trait]
-pub trait CoinbaseReservation: Send + Sync {
-    /// Room for `member_count` member outputs plus the pool-fee output.
-    async fn ensure_capacity_for_members(&self, member_count: usize);
-}
-
 #[derive(Debug)]
 pub struct BlockpartyCreateResult {
     pub group: BlockpartyGroupRow,
@@ -54,8 +44,10 @@ pub struct BlockpartyService {
     cache: BlockpartyCache,
     /// Read-only; for the mode-collision check against PPLNS groups.
     pplns_cache: PplnsAddressCache,
-    /// `None` in tests and when the Blockparty TDP stream is not wired.
-    reservation: Option<Arc<dyn CoinbaseReservation>>,
+    /// The most members a party holds: what the Blockparty stream's fixed
+    /// coinbase reservation fits. Blockparty does not weight-trim, so a
+    /// larger roster would build a coinbase bitcoin-core rejects.
+    max_members: u64,
     /// Publishes a `"blockparty"` invalidation on every mutation so a
     /// separate Stratum Front rebuilds its routing cache.
     change_notifier:
@@ -63,16 +55,18 @@ pub struct BlockpartyService {
 }
 
 impl BlockpartyService {
-    /// Builds the service and fills its routing cache from PG.
+    /// Builds the service and fills its routing cache from PG. `max_members`
+    /// is the member ceiling a join is refused against.
     pub async fn load(
         payouts: BlockpartyPayouts,
         pplns_cache: PplnsAddressCache,
+        max_members: u64,
     ) -> Result<Self, BlockpartyServiceError> {
         let service = Self {
             payouts,
             cache: BlockpartyCache::new(),
             pplns_cache,
-            reservation: None,
+            max_members,
             change_notifier: Arc::new(std::sync::OnceLock::new()),
         };
         service.rebuild_cache().await?;
@@ -93,15 +87,6 @@ impl BlockpartyService {
         if let Some(n) = self.change_notifier.get() {
             n.membership_changed("blockparty").await;
         }
-    }
-
-    /// `None` leaves the reservation at its configured floor.
-    pub fn with_coinbase_reservation(
-        mut self,
-        reservation: Option<Arc<dyn CoinbaseReservation>>,
-    ) -> Self {
-        self.reservation = reservation;
-        self
     }
 
     pub fn cache(&self) -> BlockpartyCache {
@@ -379,6 +364,12 @@ impl BlockpartyService {
             return Err(BlockpartyServiceError::AddressInPplnsGroup);
         }
 
+        let members =
+            bp_db::list_blockparty_members_for_group(&self.payouts.pool, group.id).await?;
+        if members.len() as u64 >= self.max_members {
+            return Err(BlockpartyServiceError::BlockpartyFull);
+        }
+
         let email = self.verified_email(&address).await?;
 
         match bp_db::insert_blockparty_member(
@@ -654,17 +645,8 @@ impl BlockpartyService {
         Ok(())
     }
 
-    /// Post-commit side effects of a recompute. Blockparty does not
-    /// weight-trim, so a party beyond the configured floor relies on this
-    /// reservation raise, which reaches templates a TDP cycle late.
+    /// Post-commit side effects of a recompute.
     async fn apply_status_side_effects(&self, group_id: Uuid, outcome: &RecomputeOutcome) {
-        if outcome.target == BlockpartyStatus::Ready {
-            if let Some(reservation) = self.reservation.as_ref() {
-                reservation
-                    .ensure_capacity_for_members(outcome.members_len)
-                    .await;
-            }
-        }
         self.cache
             .set_admin_status(&outcome.admin_address, group_id, outcome.target)
             .await;
@@ -806,7 +788,6 @@ impl BlockpartyService {
 /// What the post-commit side effects need from a recompute.
 struct RecomputeOutcome {
     target: BlockpartyStatus,
-    members_len: usize,
     admin_address: AddressId,
 }
 
@@ -845,7 +826,6 @@ async fn recompute_status_in_tx(
 
     Ok(Some(RecomputeOutcome {
         target,
-        members_len: members.len(),
         admin_address: group.admin_address,
     }))
 }

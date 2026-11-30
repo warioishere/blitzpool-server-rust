@@ -20,7 +20,6 @@ mod block_confirmation;
 mod block_found_consumer;
 mod block_reconcile;
 mod block_sink;
-mod blockparty_reservation;
 mod blockparty_service;
 mod boot;
 mod cache_sync;
@@ -441,9 +440,13 @@ async fn main() -> ExitCode {
                 return ExitCode::from(7);
             }
         };
-        let blockparty = match engines.blockparty_payouts.as_ref() {
-            Some(payouts) => {
-                match blockparty_service::spawn(&cfg, &handles, payouts, &group).await {
+        let blockparty = match cfg
+            .blockparty
+            .as_ref()
+            .zip(engines.blockparty_payouts.as_ref())
+        {
+            Some((bp_cfg, payouts)) => {
+                match blockparty_service::spawn(bp_cfg, payouts, &group).await {
                     Ok(bp) => Some(bp),
                     Err(err) => {
                         tracing::error!(%err, "blockparty spawn failed");

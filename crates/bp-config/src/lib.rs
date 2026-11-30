@@ -724,8 +724,8 @@ pub struct BlockpartyConfig {
     pub min_payout_sats: i64,
     /// Coinbase weight reservation (WU) for the Blockparty template stream;
     /// one output per member (~124–172 WU) plus the fee, default fits ~40.
-    /// Validity-critical: a party past this reservation makes bitcoin-core
-    /// reject the block, so raise it before onboarding larger parties.
+    /// It is also the member ceiling: a join past what it fits is refused,
+    /// so raise it before onboarding larger parties.
     #[serde(default = "default_blockparty_coinbase_weight_budget")]
     pub coinbase_weight_budget: u32,
 }

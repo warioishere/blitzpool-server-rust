@@ -15,6 +15,9 @@ use bp_group_mgmt_engine::{AddressCache, GroupService, MembershipChangeNotifier,
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// Member ceiling of the test service: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
+
 /// Stands in for the stream publisher the api chains after the mode cache.
 struct NoopNotifier;
 
@@ -122,6 +125,7 @@ async fn dissolving_a_blockparty_drops_its_admins_cached_mode() {
                 },
             ),
             AddressCache::new(),
+            MAX_MEMBERS,
         )
         .await
         .expect("load blockparty service"),

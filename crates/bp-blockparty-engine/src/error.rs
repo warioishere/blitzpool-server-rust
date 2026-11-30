@@ -58,6 +58,8 @@ pub enum BlockpartyServiceError {
     NotEditable,
     #[error("blockparty has no members")]
     NoMembers,
+    #[error("blockparty is full")]
+    BlockpartyFull,
     #[error("dissolve cooldown active — wait for 7 days of share silence")]
     DissolveCooldown,
 
@@ -92,6 +94,7 @@ impl BlockpartyServiceError {
             Self::AdminCannotBeRemoved => "admin-cannot-be-removed",
             Self::NotEditable => "not-editable",
             Self::NoMembers => "no-members",
+            Self::BlockpartyFull => "blockparty-full",
             Self::DissolveCooldown => "dissolve-cooldown",
             Self::Db(_) | Self::Token(_) => "internal-error",
         }

@@ -14,6 +14,9 @@ use bp_group_mgmt_engine::AddressCache as PplnsAddressCache;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+/// Member ceiling of the test service: what the default 8 000-WU budget fits.
+const MAX_MEMBERS: u64 = 41;
+
 const NAME: &str = "join-link-url-test";
 const ADMIN: &str = "bc1qjoinlinkurltestadmin";
 
@@ -67,6 +70,7 @@ async fn the_join_link_is_the_url_on_the_pool_ui() {
                 },
             ),
             PplnsAddressCache::new(),
+            MAX_MEMBERS,
         )
         .await
         .expect("load blockparty service"),
