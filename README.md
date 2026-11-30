@@ -174,6 +174,30 @@ cargo clippy --workspace         # lints
 
 Regtest-driven integration tests (TDP/IPC + RPC paths) spin up bitcoin-core via the in-tree `bp-regtest-harness`; the `bp-template-distribution` test suite is the bitcoin-core compatibility canary. The split-validation runbook lives at [`full-setup/REGTEST-SPLIT-VALIDATION.md`](full-setup/REGTEST-SPLIT-VALIDATION.md).
 
+### A block on testnet4
+
+Block acceptance is covered by the regtest suite, in which Bitcoin Core accepts the pool's blocks over Stratum V1 and V2. People outside the project asked to see a block on a public network as well, so this one was mined on request, as a public reference next to those tests.
+
+On 2026-11-30 the pool (v2.4.6) found testnet4 block [164102](https://mempool.space/testnet4/block/00000000000000020712e3dc38380779a59bf8914e937a05ccd2bc5b3383644b) at the network's regular difficulty of 2,059,265,330, not through testnet4's 20-minute minimum-difficulty rule. The hashrate was rented and reached the pool over Stratum V2 on an Extended channel; the solution went to Bitcoin Core 32.1 over the TDP IPC socket.
+
+The block was mined for a Team Mining group (Prop) of ten members. Its coinbase, [`3cc329b9…206def17`](https://mempool.space/testnet4/tx/3cc329b92f2ec49e4b1844abe16552b619214d58b8ba3e5284a78dcd206def17), pays the pool fee and all ten members directly, and the pool booked the payout from that coinbase after three confirmations:
+
+| Output | Recipient | tBTC | Share |
+|---|---|---|---|
+| 0 | pool fee | 0.75000478 | 1.500 % |
+| 1 | member | 12.06556958 | 24.131 % |
+| 2 | member | 9.04917719 | 18.098 % |
+| 3 | member | 7.03824892 | 14.076 % |
+| 4 | member | 5.02732066 | 10.055 % |
+| 5 | member (the one hashing) | 4.50715626 | 9.014 % |
+| 6 | member | 4.02185652 | 8.044 % |
+| 7 | member | 3.01639239 | 6.033 % |
+| 8 | member | 2.01092826 | 4.022 % |
+| 9 | member | 1.50819619 | 3.016 % |
+| 10 | member | 1.00546413 | 2.011 % |
+
+Only one member was hashing. The round weights of the other nine were entered by hand before the run, so the split shows the coinbase construction and the booking, not ten independent miners.
+
 ---
 
 ## Tech stack
