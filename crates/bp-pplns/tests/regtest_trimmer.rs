@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The PPLNS coinbase blockspace cut (ext 0x0003 §4) end to end against a
-//! real `bitcoin-node` regtest: cut math, the §4 payout vector, and core
-//! accepting the coinbase within `max_additional_size`, so the per-address
-//! weight table must match real serialized output sizes.
+//! real `bitcoin-node` regtest: cut math, the §4 payout vector, the serialized
+//! coinbase weight staying within the budget (so the per-address weight table
+//! must match real output sizes), and core accepting the block. The mempool is
+//! empty, so core's reservation does not bind here; `regtest_budget_autoscale`
+//! covers a reservation that does.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -317,11 +319,7 @@ async fn run_trim_scenario(
     let after_height = poll_for_height(&node, before_height + 1, Duration::from_secs(20))
         .await
         .unwrap_or_else(|| {
-            panic!(
-                "bitcoin-core must accept the cut coinbase ({pool_identifier}) — \
-                 if this fails, the cut emitted bytes beyond `max_additional_size` \
-                 or beyond what core can validate"
-            );
+            panic!("bitcoin-core must accept the block with the cut coinbase ({pool_identifier})");
         });
     assert_eq!(
         after_height,

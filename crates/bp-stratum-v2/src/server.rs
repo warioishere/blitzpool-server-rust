@@ -99,7 +99,7 @@ struct Inner {
     noise_config: NoiseConfig,
     hooks: MiningServerHooks,
     bridge: Arc<RwLock<JdpDeclaredJobRegistry>>,
-    /// A connection boots on the PPLNS stream (PPLNS-autoscaled) and switches
+    /// A connection boots on the PPLNS stream and switches
     /// onto an alt one when its OpenChannel address resolves to that mode.
     templates: TemplateStreams<ActiveTemplate>,
     // POOL-WIDE extranonce-prefix allocator, shared by every port. Standard

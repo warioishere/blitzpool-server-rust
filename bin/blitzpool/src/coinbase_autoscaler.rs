@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Runtime driver for the coinbase-budget autoscaler ([`bp_pplns_engine::autoscale`]).
-//! Invariant: *trimmer budget ≤ bitcoin-core reservation at every instant*,
-//! so a raise moves core first and a cut moves the trimmer first; an issued
-//! job keeps the coinbase it was built with. The value persists in Redis.
+//! Goal: *trimmer budget ≤ bitcoin-core reservation*, so a raise asks core
+//! first and a cut moves the trimmer first; an issued job keeps the coinbase
+//! it was built with. A cut holds that at every instant. A raise does not:
+//! the request to core is only queued when the trimmer moves, so until the
+//! template built under the larger reservation reaches a connection, a job
+//! can pair the previous template with the larger cut. The value persists in
+//! Redis.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use redis::aio::ConnectionManager;
@@ -15,7 +20,7 @@ use tracing::{error, info, warn};
 use bp_coinbase_snapshot::{
     read_coinbase_budget, write_coinbase_budget, PPLNS_COINBASE_BUDGET_KEY as BUDGET_KEY,
 };
-use bp_config::CoinbaseAutoscaleConfig;
+use bp_config::{CoinbaseAutoscaleConfig, PplnsConfig};
 use bp_pplns_engine::autoscale::{AutoscaleDecision, AutoscaleParams, Autoscaler, LiveBudget};
 use bp_pplns_engine::engine::PplnsEngine;
 use bp_template_distribution::TdpHandle;
@@ -49,9 +54,9 @@ fn params_from_config(cfg: &CoinbaseAutoscaleConfig, floor: u32) -> AutoscalePar
 }
 
 /// Apply `new_budget`, coupling the trimmer budget to bitcoin-core's
-/// reservation in the race-safe order, then persist. Returns nothing: an
-/// aborted raise leaves `live` unchanged, and both callers read what took
-/// effect back from `live`.
+/// reservation in the order the module doc describes, then persist. Returns
+/// nothing: an aborted raise leaves `live` unchanged, and the caller reads
+/// what took effect back from `live`.
 async fn apply_budget(
     new_budget: u32,
     live: &LiveBudget,
@@ -60,17 +65,11 @@ async fn apply_budget(
     redis: &mut ConnectionManager,
 ) {
     let current = live.get();
-    if new_budget == current {
-        return;
-    }
     let c = bp_mining_job::coinbase_constraints_for_budget(new_budget);
 
     let applied = if new_budget > current {
         // INCREASE: bitcoin-core reservation first.
-        match tdp
-            .set_coinbase_constraints(c.max_additional_size, c.max_additional_sigops)
-            .await
-        {
+        match tdp.set_coinbase_constraints(c).await {
             Ok(()) => {
                 live.set(new_budget);
                 engine.invalidate_distribution_cache();
@@ -86,15 +85,12 @@ async fn apply_budget(
         // DECREASE: trimmer budget first (it must never exceed the reservation).
         live.set(new_budget);
         engine.invalidate_distribution_cache();
-        match tdp
-            .set_coinbase_constraints(c.max_additional_size, c.max_additional_sigops)
-            .await
-        {
+        match tdp.set_coinbase_constraints(c).await {
             Ok(()) => true,
             Err(e) => {
                 // Core over-reserving is safe (a little wasted block space)
-                // until the next boot reconcile re-advertises. Persist the
-                // lowered value, which is the binding one.
+                // until the next boot seeds the reservation from the
+                // persisted value. Persist the lowered one, which binds.
                 warn!(error = %e, current, new_budget,
                     "autoscale: lowering bitcoin-core reservation failed; trimmer lowered anyway (core over-reserves, safe)");
                 true
@@ -114,95 +110,66 @@ async fn apply_budget(
     }
 }
 
-/// Boot reconcile: adopt the persisted budget (if any), clamped to
-/// `[floor, ceiling]`, re-advertising it to bitcoin-core so the reservation
-/// matches the trimmer after a restart. Returns the budget now in effect.
-async fn reconcile_at_boot(
-    params: &AutoscaleParams,
-    live: &LiveBudget,
-    engine: &PplnsEngine,
-    tdp: &TdpHandle,
-    redis: &mut ConnectionManager,
-) -> u32 {
-    match read_coinbase_budget(redis, BUDGET_KEY).await {
-        Ok(Some(persisted)) => {
-            let clamped = persisted.clamp(params.floor, params.ceiling);
-            let seed = live.get();
-            if clamped != seed {
-                info!(
-                    persisted,
-                    clamped,
-                    seed,
-                    "autoscale: adopting persisted budget at boot (re-advertising to bitcoin-core)"
-                );
-                apply_budget(clamped, live, engine, tdp, redis).await;
-            } else if persisted != clamped {
-                // Persisted value lies outside the configured band; store the
-                // clamped one.
-                let _ = write_coinbase_budget(redis, BUDGET_KEY, clamped).await;
-            }
-            live.get()
-        }
-        Ok(None) => {
-            // First boot: the engine seeded `live` from config and `spawn_tdp`
-            // advertised the matching reservation already. Persist the seed so
-            // subsequent boots are deterministic.
-            let seed = live.get();
-            if let Err(e) = write_coinbase_budget(redis, BUDGET_KEY, seed).await {
-                warn!(error = %e, seed, "autoscale: persisting boot seed failed");
-            }
-            seed
-        }
+/// The `[floor, ceiling]` band a persisted budget is clamped into. `None`
+/// while the autoscaler is off: a persisted value does not apply then.
+fn seed_band(pplns: &PplnsConfig) -> Option<RangeInclusive<u32>> {
+    let auto = pplns.active_autoscale().ok().flatten()?;
+    Some(pplns.coinbase_weight_budget..=auto.max_weight_budget)
+}
+
+/// The persisted budget clamped into `band`; the floor without one.
+fn budget_seed(band: &RangeInclusive<u32>, persisted: Option<u32>) -> u32 {
+    persisted.map_or(*band.start(), |p| p.clamp(*band.start(), *band.end()))
+}
+
+/// The budget bitcoin-core's reservation and the trimmer both start with:
+/// the persisted live value clamped to the band when the autoscaler is on,
+/// the config floor otherwise. Runs before the default TDP stream spawns, so
+/// the first template already carries the reservation the trimmer cuts
+/// against. An unreadable key falls back to the config floor.
+pub(crate) async fn boot_budget(pplns: &PplnsConfig, redis: &mut ConnectionManager) -> u32 {
+    let Some(band) = seed_band(pplns) else {
+        return pplns.coinbase_weight_budget;
+    };
+    let persisted = match read_coinbase_budget(redis, BUDGET_KEY).await {
+        Ok(persisted) => persisted,
         Err(e) => {
-            warn!(error = %e, "autoscale: Redis read failed at boot; using config seed");
-            live.get()
+            warn!(error = %e, "autoscale: Redis read failed at boot; using the config budget");
+            None
         }
-    }
+    };
+    budget_seed(&band, persisted)
 }
 
 /// Gate + spawn the autoscaler. Returns `None` (budget stays fixed at
-/// `coinbase_weight_budget`) when the feature is off, has no TDP handle to
-/// couple to, or is misconfigured. A misconfig is logged but **never fatal**:
-/// a bad threshold must not stop mining; the fixed budget is the safe fallback.
+/// `coinbase_weight_budget`) when the feature is off or misconfigured. A
+/// misconfig is logged but **never fatal**: a bad threshold must not stop
+/// mining; the fixed budget is the safe fallback. The gate is
+/// [`PplnsConfig::active_autoscale`], the same one [`boot_budget`] seeds from.
+/// The engine exists exactly when `[pplns]` does.
 pub(crate) async fn maybe_spawn(
-    pplns_cfg: Option<&bp_config::PplnsConfig>,
+    pplns_cfg: Option<&PplnsConfig>,
     engine: Option<&PplnsEngine>,
-    tdp: Option<&TdpHandle>,
+    tdp: &TdpHandle,
     redis: &ConnectionManager,
 ) -> Option<AutoscalerHandle> {
-    let pplns_cfg = pplns_cfg?;
-    let auto_cfg = pplns_cfg.coinbase_autoscale.as_ref()?;
-    if !auto_cfg.enabled {
-        info!("autoscale: section present but enabled=false; coinbase budget stays fixed");
-        return None;
-    }
-    let Some(engine) = engine else {
-        warn!("autoscale: enabled but PPLNS engine not running; coinbase budget stays fixed");
-        return None;
+    let (pplns_cfg, engine) = pplns_cfg.zip(engine)?;
+    let auto_cfg = match pplns_cfg.active_autoscale() {
+        Ok(Some(auto_cfg)) => auto_cfg,
+        Ok(None) => return None,
+        Err(e) => {
+            error!(error = %e, "autoscale: invalid [pplns.coinbase_autoscale] config; staying fixed");
+            return None;
+        }
     };
-    let Some(tdp) = tdp else {
-        warn!("autoscale: enabled but no TDP handle (--skip-tdp?); cannot couple to bitcoin-core, staying fixed");
-        return None;
-    };
-    if let Err(e) = auto_cfg.validate() {
-        error!(error = %e, "autoscale: invalid [pplns.coinbase_autoscale] config; staying fixed");
-        return None;
-    }
     let floor = pplns_cfg.coinbase_weight_budget;
-    if auto_cfg.max_weight_budget <= floor {
-        error!(
-            floor,
-            ceiling = auto_cfg.max_weight_budget,
-            "autoscale: max_weight_budget must exceed coinbase_weight_budget (floor); staying fixed"
-        );
-        return None;
-    }
     Some(spawn(auto_cfg, floor, engine.clone(), tdp.clone(), redis.clone()).await)
 }
 
-/// Reconcile the persisted budget and spawn the driver task. Caller has already
-/// validated `cfg` and confirmed `enabled`, a PPLNS engine, and a TDP handle.
-pub(crate) async fn spawn(
+/// Persist the budget in force and spawn the driver task. The engine and
+/// bitcoin-core's reservation both started from [`boot_budget`], so there is
+/// nothing to move here.
+async fn spawn(
     cfg: &CoinbaseAutoscaleConfig,
     floor: u32,
     engine: PplnsEngine,
@@ -213,7 +180,10 @@ pub(crate) async fn spawn(
     let live = engine.coinbase_budget();
     let sample_interval = Duration::from_secs(cfg.sample_interval_secs);
 
-    let effective = reconcile_at_boot(&params, &live, &engine, &tdp, &mut redis).await;
+    let effective = live.get();
+    if let Err(e) = write_coinbase_budget(&mut redis, BUDGET_KEY, effective).await {
+        warn!(error = %e, effective, "autoscale: persisting the boot budget failed");
+    }
     info!(
         floor = params.floor,
         ceiling = params.ceiling,
@@ -266,4 +236,53 @@ pub(crate) async fn spawn(
     });
 
     AutoscalerHandle { cancel_tx, join }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOOR: u32 = 50_000;
+    const CEILING: u32 = 200_000;
+
+    /// `autoscale` is the body of `[pplns.coinbase_autoscale]`, if any.
+    fn pplns(autoscale: Option<&str>) -> PplnsConfig {
+        PplnsConfig {
+            coinbase_weight_budget: FLOOR,
+            coinbase_autoscale: autoscale.map(|body| toml::from_str(body).expect("parses")),
+            ..crate::test_fixtures::pplns_config()
+        }
+    }
+
+    fn autoscaling() -> PplnsConfig {
+        pplns(Some(&format!("max_weight_budget = {CEILING}\n")))
+    }
+
+    #[test]
+    fn the_seed_is_the_persisted_budget_clamped_to_the_band() {
+        let band = seed_band(&autoscaling()).expect("fixture is on");
+        assert_eq!(band, FLOOR..=CEILING);
+        assert_eq!(budget_seed(&band, Some(150_000)), 150_000);
+        assert_eq!(budget_seed(&band, Some(CEILING + 1)), CEILING);
+        assert_eq!(budget_seed(&band, Some(FLOOR - 1)), FLOOR);
+        assert_eq!(budget_seed(&band, None), FLOOR);
+    }
+
+    /// A key left behind by an earlier run must not size the coinbase of a
+    /// pool whose autoscaler does not run. Each fixture names a ceiling above
+    /// the floor where it has a section, so only the gate keeps the band away.
+    #[test]
+    fn there_is_no_band_while_the_autoscaler_is_off() {
+        let absent = pplns(None);
+        let disabled = pplns(Some(&format!(
+            "enabled = false\nmax_weight_budget = {CEILING}\n"
+        )));
+        let invalid = pplns(Some(&format!(
+            "max_weight_budget = {CEILING}\nstep_factor = 1.0\n"
+        )));
+        assert!(invalid.active_autoscale().is_err(), "fixture is invalid");
+        for cfg in [absent, disabled, invalid] {
+            assert_eq!(seed_band(&cfg), None);
+        }
+    }
 }

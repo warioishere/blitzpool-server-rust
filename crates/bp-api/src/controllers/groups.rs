@@ -362,8 +362,8 @@ struct GroupCoinbaseCapacity {
 }
 
 /// Uses [`max_coinbase_outputs`](bp_pplns_engine::max_coinbase_outputs), the
-/// same ceiling `GroupService` refuses a join against. The autoscaled PPLNS
-/// budget is a different one.
+/// same ceiling `GroupService` refuses a join against. The PPLNS budget is a
+/// different one.
 async fn coinbase_capacity(
     State(state): State<SharedState>,
 ) -> Result<Json<GroupCoinbaseCapacity>, ApiError> {

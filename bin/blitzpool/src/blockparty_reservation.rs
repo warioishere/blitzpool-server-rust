@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use bp_mining_job::coinbase_constraints_for_budget;
 
 /// Hard cap on the Blockparty coinbase reservation (weight units), bounding
-/// the block space a party can claim: ~289 P2TR members, far beyond any
+/// the block space a party can claim: ~285 P2TR members, far beyond any
 /// realistic party.
 const BLOCKPARTY_MAX_RESERVATION_WU: u32 = 50_000;
 
@@ -67,11 +67,7 @@ impl CoinbaseReservation for TdpCoinbaseReservation {
             return;
         };
         let c = coinbase_constraints_for_budget(target);
-        match self
-            .tdp
-            .set_coinbase_constraints(c.max_additional_size, c.max_additional_sigops)
-            .await
-        {
+        match self.tdp.set_coinbase_constraints(c).await {
             Ok(()) => {
                 // Concurrent callers may race; `fetch_max` keeps the largest
                 // requested budget (high-water).

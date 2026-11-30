@@ -118,8 +118,7 @@ fn build_app_state(
         pplns_budget_ceiling: cfg
             .pplns
             .as_ref()
-            .and_then(|p| p.coinbase_autoscale.as_ref())
-            .filter(|a| a.enabled)
+            .and_then(|p| p.active_autoscale().ok().flatten())
             .map(|a| a.max_weight_budget),
         group_solo: group_solo_arc,
         group_service: Some(group_service),

@@ -37,7 +37,6 @@ bp-pplns = { workspace = true }
 hex = { workspace = true }
 getrandom = { workspace = true }
 bp-pplns-engine = { workspace = true }
-# Durable coinbase-budget persistence (autoscaler).
 bp-coinbase-snapshot = { workspace = true }
 bp-group-solo-engine = { workspace = true }
 bp-blockparty-engine = { workspace = true }

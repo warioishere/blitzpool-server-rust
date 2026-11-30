@@ -324,12 +324,17 @@ mod tests {
         assert_eq!(MIN_COINBASE_WEIGHT_BUDGET, 1_060);
 
         // `base + margin` alone is not enough.
-        let old_floor = COINBASE_BASE_WEIGHT + BUDGET_SAFETY_MARGIN_WU;
-        assert!(old_floor < MIN_COINBASE_WEIGHT_BUDGET);
-        for dead in [old_floor + 1, 700, 1_012, MIN_COINBASE_WEIGHT_BUDGET - 1] {
+        let base_and_margin = COINBASE_BASE_WEIGHT + BUDGET_SAFETY_MARGIN_WU;
+        assert!(base_and_margin < MIN_COINBASE_WEIGHT_BUDGET);
+        for too_small in [
+            base_and_margin + 1,
+            700,
+            1_012,
+            MIN_COINBASE_WEIGHT_BUDGET - 1,
+        ] {
             assert!(
-                validate_fee_payout_budget(1.0, 5_000, dead).is_err(),
-                "budget {dead} publishes no miner output and must be refused"
+                validate_fee_payout_budget(1.0, 5_000, too_small).is_err(),
+                "budget {too_small} publishes no miner output and must be refused"
             );
         }
         // `min` is the smallest accepted value, not the largest rejected one.

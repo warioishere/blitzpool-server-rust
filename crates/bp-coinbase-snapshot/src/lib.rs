@@ -15,9 +15,7 @@ use bp_common::AddressId;
 use tracing::warn;
 
 pub use actual::ActualCoinbase;
-pub use budget::{
-    is_wrongtype, read_coinbase_budget, write_coinbase_budget, PPLNS_COINBASE_BUDGET_KEY,
-};
+pub use budget::{read_coinbase_budget, write_coinbase_budget, PPLNS_COINBASE_BUDGET_KEY};
 pub use build::{build_with_bootstrap, BuildRequest, BuiltDistribution};
 pub use ledger::{ApplyDistributionResult, LedgerError, PayoutRowType};
 

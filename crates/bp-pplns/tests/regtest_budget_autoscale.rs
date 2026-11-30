@@ -2,8 +2,9 @@
 
 //! Pins that core's coinbase reservation decides block validity: with a full
 //! mempool the same coinbase is rejected under a small reservation and
-//! accepted once the autoscaler raises it, which is why `apply_budget` raises
-//! core's reservation first. Also pins the cut telemetry the autoscaler reads.
+//! accepted under a larger one. The test sets the reservation on the TDP
+//! handle itself; the autoscaler driver does not run here. Also pins the cut
+//! telemetry the autoscaler reads.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -34,7 +35,7 @@ const REGTEST_BLOCK_REWARD_SATS: u64 = 5_000_000_000;
 /// Small reservation; the coinbase exceeds it by more than one filler tx, so
 /// the gap below core's tx-selection cap cannot absorb the overflow.
 const B0_BUDGET: u32 = 50_000;
-/// LARGER reservation the autoscaler steps up to — big enough for the coinbase.
+/// Larger reservation, big enough for the coinbase.
 const B1_BUDGET: u32 = 280_000;
 /// Budget the distribution is built at: no output is cut, so the coinbase
 /// lands strictly between the `B0` and `B1` reservations.
@@ -46,7 +47,7 @@ const MEMPOOL_TARGET_VBYTES: u64 = 990_000;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::print_stderr)]
-async fn autoscale_reservation_raise_turns_rejected_block_into_accepted() {
+async fn a_larger_reservation_turns_a_rejected_block_into_an_accepted_one() {
     let cfg = RegtestConfig::default();
     if !cfg.is_available() {
         eprintln!(
@@ -178,10 +179,10 @@ async fn autoscale_reservation_raise_turns_rejected_block_into_accepted() {
     );
     eprintln!("[autoscale] B0: block correctly REJECTED (chain held at {before})");
 
-    // ── Autoscaler INCREASE: raise core's reservation to B1 ─────────────
+    // ── Raise core's reservation to B1 ──────────────────────────────────
     // Raise first, then subscribe + nudge so the template is built under B1.
     let c1 = bp_mining_job::coinbase_constraints_for_budget(B1_BUDGET);
-    tdp.set_coinbase_constraints(c1.max_additional_size, c1.max_additional_sigops)
+    tdp.set_coinbase_constraints(c1)
         .await
         .expect("set_coinbase_constraints (raise to B1)");
     let mut rx1 = tdp.subscribe();

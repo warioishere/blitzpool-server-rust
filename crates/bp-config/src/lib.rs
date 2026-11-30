@@ -524,10 +524,31 @@ pub struct PplnsConfig {
     pub coinbase_autoscale: Option<CoinbaseAutoscaleConfig>,
 }
 
+impl PplnsConfig {
+    /// The autoscale section in force: `Ok(None)` when it is absent or
+    /// disabled, `Err` when it is enabled but unusable (its own invariants,
+    /// or a ceiling that does not exceed the `coinbase_weight_budget` floor).
+    /// Every "is the autoscaler on" decision goes through this, so the
+    /// processes sharing one config cannot disagree.
+    pub fn active_autoscale(&self) -> Result<Option<&CoinbaseAutoscaleConfig>, String> {
+        let Some(auto) = self.coinbase_autoscale.as_ref().filter(|a| a.enabled) else {
+            return Ok(None);
+        };
+        auto.validate()?;
+        if auto.max_weight_budget <= self.coinbase_weight_budget {
+            return Err(format!(
+                "coinbase_autoscale.max_weight_budget ({}) must exceed coinbase_weight_budget ({})",
+                auto.max_weight_budget, self.coinbase_weight_budget
+            ));
+        }
+        Ok(Some(auto))
+    }
+}
+
 /// `[pplns.coinbase_autoscale]`: the budget steps multiplicatively between the
-/// parent's `coinbase_weight_budget` (floor, boot seed) and
-/// `max_weight_budget`, with hysteresis, debounce and cooldown so it never
-/// flaps. See `bp_pplns_engine::autoscale`.
+/// parent's `coinbase_weight_budget` (floor) and `max_weight_budget`, with
+/// hysteresis, debounce and cooldown so it never flaps. See
+/// `bp_pplns_engine::autoscale`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoinbaseAutoscaleConfig {
@@ -585,10 +606,10 @@ fn default_autoscale_sample_interval_secs() -> u64 {
 }
 
 impl CoinbaseAutoscaleConfig {
-    /// Checks the section's own invariants; the floor-vs-ceiling check runs
-    /// at boot, where both values are visible.
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.up_threshold.is_finite() || !(0.0..=1.0).contains(&self.up_threshold) {
+    /// Checks the section's own invariants; [`PplnsConfig::active_autoscale`]
+    /// adds the floor-vs-ceiling check, where both values are visible.
+    fn validate(&self) -> Result<(), String> {
+        if !self.up_threshold.is_finite() || self.up_threshold <= 0.0 || self.up_threshold > 1.0 {
             return Err(format!(
                 "coinbase_autoscale.up_threshold must be in (0,1], got {}",
                 self.up_threshold
@@ -1204,6 +1225,54 @@ mod tests {
         assert_eq!(c.coinbase_weight_budget, 16_000);
         // The fee is required once Blockparty is on.
         assert!(toml::from_str::<BlockpartyConfig>("").is_err());
+    }
+
+    fn pplns_with(autoscale: Option<CoinbaseAutoscaleConfig>) -> PplnsConfig {
+        let mut pplns: PplnsConfig = toml::from_str(&format!(
+            "{MODE_FEE}port = 3340\nhigh_diff_port = 3349\nstart_difficulty = 5000\n\
+             target_shares_per_minute = 12\ncoinbase_weight_budget = 50000\n\
+             min_difficulty = 500\nmin_payout_sats = 5000\n"
+        ))
+        .expect("parses");
+        pplns.coinbase_autoscale = autoscale;
+        pplns
+    }
+
+    #[test]
+    fn active_autoscale_is_none_without_an_enabled_section() {
+        assert!(pplns_with(None).active_autoscale().unwrap().is_none());
+        let mut staged = valid_autoscale();
+        staged.enabled = false;
+        // A disabled section is not validated: it is staged config.
+        staged.step_factor = 1.0;
+        assert!(pplns_with(Some(staged))
+            .active_autoscale()
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn active_autoscale_returns_a_valid_enabled_section() {
+        let pplns = pplns_with(Some(valid_autoscale()));
+        let auto = pplns.active_autoscale().unwrap().expect("section is on");
+        assert_eq!(auto.max_weight_budget, 400_000);
+    }
+
+    #[test]
+    fn active_autoscale_rejects_a_ceiling_at_or_below_the_floor() {
+        let mut at_floor = valid_autoscale();
+        at_floor.max_weight_budget = 50_000;
+        let err = pplns_with(Some(at_floor))
+            .active_autoscale()
+            .expect_err("ceiling == floor leaves no band");
+        assert!(err.contains("max_weight_budget"), "{err}");
+    }
+
+    #[test]
+    fn active_autoscale_rejects_an_invalid_section() {
+        let mut bad = valid_autoscale();
+        bad.step_factor = 1.0;
+        assert!(pplns_with(Some(bad)).active_autoscale().is_err());
     }
 
     #[test]

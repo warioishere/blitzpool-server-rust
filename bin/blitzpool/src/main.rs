@@ -56,6 +56,8 @@ mod stratum_v1;
 mod stratum_v2;
 mod stream_monitor;
 mod stream_trim;
+#[cfg(test)]
+mod test_fixtures;
 mod tip_median_time;
 
 use std::path::PathBuf;
@@ -916,7 +918,7 @@ async fn main() -> ExitCode {
                 let autoscaler = coinbase_autoscaler::maybe_spawn(
                     cfg.pplns.as_ref(),
                     engines.pplns.as_ref(),
-                    Some(&tdp_handle),
+                    &tdp_handle,
                     &handles.redis,
                 )
                 .await;

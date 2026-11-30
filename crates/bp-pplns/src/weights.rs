@@ -447,9 +447,7 @@ pub fn build_weight_distribution(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weight::{
-        COINBASE_BASE_WEIGHT, COINBASE_OUTPUT_WEIGHT, COINBASE_WITNESS_COMMITMENT_WEIGHT,
-    };
+    use crate::weight::{budget_for_outputs, COINBASE_OUTPUT_WEIGHT};
 
     fn addr(s: &str) -> AddressId {
         AddressId::new(s.to_string()).expect("valid test address")
@@ -1387,10 +1385,7 @@ mod tests {
         // Budget for the fixed overhead plus two miner outputs.
         let mut trimmed = pool_keeps_overflow(&shares, &balances, &fee);
         trimmed.min_payout_sats = Sats(DUST_LIMIT_SATS as i64);
-        trimmed.coinbase_weight_budget = COINBASE_BASE_WEIGHT
-            + BUDGET_SAFETY_MARGIN_WU
-            + COINBASE_WITNESS_COMMITMENT_WEIGHT
-            + 3 * COINBASE_OUTPUT_WEIGHT;
+        trimmed.coinbase_weight_budget = budget_for_outputs(2);
         let trimmed = build_weight_distribution(trimmed).expect("trimmed");
         assert_eq!(trimmed.published().count(), 2, "the cut must have fired");
         assert_eq!(trimmed.budget_telemetry.trimmed_count, 1);

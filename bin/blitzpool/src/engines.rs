@@ -192,7 +192,11 @@ async fn spawn_pplns(
         info!("pplns: disabled (no [pplns] table in config)");
         return Ok(None);
     };
-    let engine_cfg = to_pplns_engine_config(toml_cfg, cfg.network)?;
+    let mut engine_cfg = to_pplns_engine_config(toml_cfg, cfg.network)?;
+    // The trimmer starts at the budget the default TDP stream reserved for.
+    if let Some(seed) = handles.pplns_budget_seed {
+        engine_cfg.coinbase_weight_budget = seed;
+    }
     let net_diff = bootstrap_network_difficulty(handles).await;
     info!(
         net_diff = %net_diff.get(),

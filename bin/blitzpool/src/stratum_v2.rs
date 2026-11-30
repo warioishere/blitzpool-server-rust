@@ -279,8 +279,8 @@ fn build_port_hooks(
 mod tests {
     use super::*;
     use bp_config::{
-        ApiConfig, BitcoinRpcConfig, DatabaseConfig, Network, PplnsConfig, RedisConfig,
-        StratumConfig, Sv2Config, TdpConfig as TomlTdpConfig,
+        ApiConfig, BitcoinRpcConfig, DatabaseConfig, Network, RedisConfig, StratumConfig,
+        Sv2Config, TdpConfig as TomlTdpConfig,
     };
     use std::path::PathBuf;
 
@@ -345,22 +345,7 @@ mod tests {
                 jdp_payout_distribution_interval_secs: None,
             },
             debug: Default::default(),
-            pplns: Some(PplnsConfig {
-                port: 3340,
-                high_diff_port: 3349,
-                start_difficulty: 16_384,
-                target_shares_per_minute: 8,
-                fee_address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080".into(),
-                fee_percent: 1.5,
-                coinbase_weight_budget: 100_000,
-                min_difficulty: 1024,
-                min_payout_sats: 100_000,
-                dust_sweep_enabled: true,
-                abandoned_balance_days: 90,
-                confirmation_depth: 3,
-                bucket_shares: 10_000,
-                coinbase_autoscale: None,
-            }),
+            pplns: Some(crate::test_fixtures::pplns_config()),
             solo: Default::default(),
             group_solo: None,
             blockparty: None,

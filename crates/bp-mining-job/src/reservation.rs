@@ -53,6 +53,20 @@ mod tests {
         build_mining_job_from_tdp, PayoutEntry, TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN,
     };
 
+    /// A quarter of the weight budget in bytes, rounded up, plus the headroom.
+    #[test]
+    fn the_size_reservation_is_the_budget_in_bytes_rounded_up_plus_headroom() {
+        assert_eq!(
+            coinbase_constraints_for_budget(100_000).max_additional_size,
+            25_000 + COINBASE_SIZE_HEADROOM_BYTES
+        );
+        // 50 003 WU / 4 = 12 501 (ceil), not 12 500 (floor).
+        assert_eq!(
+            coinbase_constraints_for_budget(50_003).max_additional_size,
+            12_501 + COINBASE_SIZE_HEADROOM_BYTES
+        );
+    }
+
     /// The worst coinbase the pool can build for a budget: every payout P2PKH
     /// and as many as fit the reservation, every extranonce byte
     /// `OP_CHECKMULTISIG`. Its sigop cost, counted from the serialised

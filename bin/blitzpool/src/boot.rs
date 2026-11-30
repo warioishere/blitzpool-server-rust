@@ -29,10 +29,14 @@ pub(crate) struct FoundationHandles {
     pub(crate) db: Db,
     pub(crate) redis: ConnectionManager,
     pub(crate) bitcoin_rpc: BitcoinRpc,
-    /// **Default** TDP stream with the PPLNS-autoscaled reservation; also
+    /// **Default** TDP stream with the PPLNS reservation; also
     /// feeds JDP, the bp-api block-template and the autoscaler. `None` under
     /// `--skip-tdp`, which consumers treat as "feature disabled".
     pub(crate) tdp: Option<TdpHandle>,
+    /// The PPLNS budget the default stream's reservation started with, which
+    /// the PPLNS trimmer starts with too. `None` without that stream or
+    /// without `[pplns]`.
+    pub(crate) pplns_budget_seed: Option<u32>,
     /// Fixed-reservation **alt** TDP streams per [`StreamKind`], each its own
     /// IPC connection: their small reservations reclaim the PPLNS-sized block
     /// space those modes would waste. Routed per connection by
@@ -115,20 +119,27 @@ pub(crate) async fn boot(
     // TDP feeds the share path and block submit, a front-only concern; a
     // process without the `front` role builds no jobs and needs no IPC
     // socket.
-    let (tdp, alt_tdp) = if opts.skip_tdp || !cfg.has_role(Role::Front) {
+    let (tdp, alt_tdp, pplns_budget_seed) = if opts.skip_tdp || !cfg.has_role(Role::Front) {
         if opts.skip_tdp {
             warn!("tdp: spawn skipped via --skip-tdp; no Stratum or JDP listener binds");
         } else {
             info!(roles = ?cfg.effective_roles(), "tdp: spawn skipped (process has no front role)");
         }
-        (None, HashMap::new())
+        (None, HashMap::new(), None)
     } else {
         if let Some(info) = &node_info {
             check_node_release(info, bitcoin_core_version(&cfg.tdp))?;
         }
-        // Default stream: PPLNS-autoscaled (or DEFAULT_COINBASE_WEIGHT_BUDGET
-        // when no PPLNS). Serves PPLNS connections.
-        let default_constraints = coinbase_constraints_from_pplns_budget(cfg.pplns.as_ref());
+        // Default stream: sized for the PPLNS budget (or
+        // DEFAULT_COINBASE_WEIGHT_BUDGET when no PPLNS). Serves PPLNS
+        // connections.
+        let pplns_budget_seed = match cfg.pplns.as_ref() {
+            Some(pplns) => {
+                Some(crate::coinbase_autoscaler::boot_budget(pplns, &mut redis.clone()).await)
+            }
+            None => None,
+        };
+        let default_constraints = default_stream_constraints(pplns_budget_seed);
         let tdp = spawn_tdp_stream(&cfg.tdp, default_constraints, StreamKind::Pplns.as_label())?;
         // Alt streams: small FIXED reservations against the same socket, one
         // per non-PPLNS mode, each sized so its mode's coinbase never
@@ -152,7 +163,7 @@ pub(crate) async fn boot(
                 )?,
             );
         }
-        (Some(tdp), alt_tdp)
+        (Some(tdp), alt_tdp, pplns_budget_seed)
     };
     // Only the API resolves visitor locations.
     let geoip = cfg
@@ -167,6 +178,7 @@ pub(crate) async fn boot(
         redis,
         bitcoin_rpc,
         tdp,
+        pplns_budget_seed,
         alt_tdp,
         geoip,
         metrics,
@@ -350,15 +362,12 @@ pub(crate) fn bitcoin_network(n: bp_config::Network) -> bitcoin::Network {
     }
 }
 
-/// The default stream's reservation, coupled to `pplns.coinbase_weight_budget`
-/// so a TOML edit cannot move the trimmer's budget without core's reservation.
-fn coinbase_constraints_from_pplns_budget(
-    pplns: Option<&bp_config::PplnsConfig>,
-) -> TdpCoinbaseConstraints {
-    let weight_budget = pplns
-        .map(|p| p.coinbase_weight_budget)
-        .unwrap_or(bp_pplns::DEFAULT_COINBASE_WEIGHT_BUDGET);
-    bp_mining_job::coinbase_constraints_for_budget(weight_budget)
+/// The default stream's reservation, sized for the budget the PPLNS trimmer
+/// starts with so the two cannot start apart.
+fn default_stream_constraints(pplns_budget_seed: Option<u32>) -> TdpCoinbaseConstraints {
+    bp_mining_job::coinbase_constraints_for_budget(
+        pplns_budget_seed.unwrap_or(bp_pplns::DEFAULT_COINBASE_WEIGHT_BUDGET),
+    )
 }
 
 /// Spawn one TDP worker with a given coinbase reservation. Each reservation
@@ -567,59 +576,25 @@ mod tests {
     // ── TDP coinbase constraints coupling ─────────────────────────
 
     #[test]
-    fn coinbase_constraints_uses_pplns_default_when_no_pplns_block() {
-        let c = coinbase_constraints_from_pplns_budget(None);
-        // 50 000 WU / 4 = 12 500 bytes; + 256 byte headroom.
-        assert_eq!(c.max_additional_size, 12_500 + 256);
-        // P2PKH payouts carry sigops; the bound itself is pinned in
-        // bp-mining-job.
-        assert!(c.max_additional_sigops > 0);
+    fn the_default_stream_reserves_for_the_default_budget_without_pplns() {
+        let c = default_stream_constraints(None);
+        let expected = bp_mining_job::coinbase_constraints_for_budget(
+            bp_pplns::DEFAULT_COINBASE_WEIGHT_BUDGET,
+        );
+        assert_eq!(c.max_additional_size, expected.max_additional_size);
+        assert_eq!(c.max_additional_sigops, expected.max_additional_sigops);
     }
 
     #[test]
-    fn coinbase_constraints_scales_with_configured_budget() {
-        let pplns = bp_config::PplnsConfig {
-            port: 3340,
-            high_diff_port: 3349,
-            start_difficulty: 16_384,
-            target_shares_per_minute: 8,
-            fee_address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080".into(),
-            fee_percent: 1.5,
-            coinbase_weight_budget: 100_000,
-            min_difficulty: 1024,
-            min_payout_sats: 5_000,
-            dust_sweep_enabled: true,
-            abandoned_balance_days: 90,
-            confirmation_depth: 3,
-            bucket_shares: 10_000,
-            coinbase_autoscale: None,
-        };
-        let c = coinbase_constraints_from_pplns_budget(Some(&pplns));
-        // 100 000 WU / 4 = 25 000 bytes; + 256 byte headroom.
-        assert_eq!(c.max_additional_size, 25_000 + 256);
-    }
-
-    #[test]
-    fn coinbase_constraints_rounds_up_ceil_div_4() {
-        // 50 003 WU / 4 = 12 501 (ceil), not 12 500 (floor).
-        let pplns = bp_config::PplnsConfig {
-            port: 3340,
-            high_diff_port: 3349,
-            start_difficulty: 16_384,
-            target_shares_per_minute: 8,
-            fee_address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080".into(),
-            fee_percent: 1.5,
-            coinbase_weight_budget: 50_003,
-            min_difficulty: 1024,
-            min_payout_sats: 5_000,
-            dust_sweep_enabled: true,
-            abandoned_balance_days: 90,
-            confirmation_depth: 3,
-            bucket_shares: 10_000,
-            coinbase_autoscale: None,
-        };
-        let c = coinbase_constraints_from_pplns_budget(Some(&pplns));
-        assert_eq!(c.max_additional_size, 12_501 + 256);
+    fn the_default_stream_reserves_for_the_pplns_seed_budget() {
+        let c = default_stream_constraints(Some(100_000));
+        let expected = bp_mining_job::coinbase_constraints_for_budget(100_000);
+        assert_eq!(c.max_additional_size, expected.max_additional_size);
+        assert_eq!(c.max_additional_sigops, expected.max_additional_sigops);
+        assert!(
+            c.max_additional_size > default_stream_constraints(None).max_additional_size,
+            "control: the seed moves the reservation"
+        );
     }
 
     fn node_info(version: u64, subversion: &str) -> NetworkInfo {

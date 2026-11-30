@@ -59,7 +59,7 @@ Blitzpool talks to **bitcoin-core (v31 or v32) over its Cap'n-Proto IPC socket**
 
 | Stream | Reservation | Serves |
 |---|---|---|
-| **PPLNS** (default) | autoscaled (see §2) | PPLNS connections |
+| **PPLNS** (default) | fixed, or autoscaled when enabled (see §2) | PPLNS connections |
 | **Solo** | fixed | Solo connections |
 | **Team Mining** | fixed (only when configured) | Team Mining connections |
 | **Blockparty** | fixed (only when configured) | Blockparty rentals |
@@ -68,7 +68,7 @@ Per stream, the pool tells core exactly how much coinbase space to reserve via t
 
 ### 2. PPLNS coinbase autoscaler
 
-The PPLNS stream's coinbase weight budget **self-tunes** instead of being a fixed reservation. It steps between a floor (`[pplns].coinbase_weight_budget`, 50 000 WU in the example config) and a hard ceiling (`[pplns.coinbase_autoscale].max_weight_budget`):
+The PPLNS stream's coinbase weight budget is fixed by default. With an enabled `[pplns.coinbase_autoscale]` section it **self-tunes** instead: it steps between a floor (`[pplns].coinbase_weight_budget`, 50 000 WU in the example config) and a hard ceiling (`[pplns.coinbase_autoscale].max_weight_budget`):
 
 - **Steps up** when utilization ≥ `up_threshold` (default 0.85 — i.e. 15 % before it would trim) after `up_debounce` samples.
 - **Steps down** when utilization ≤ `down_threshold` (default 0.50) after `down_debounce` samples.
@@ -78,7 +78,7 @@ Effect: as the PPLNS window grows, the reservation grows ahead of it; when the w
 
 ### 3. Always-valid blocks via weight-budget trim
 
-The distribution builder reserves the structural coinbase overhead, then greedily keeps the largest payouts that fit the stream's budget and **trims the smallest payouts to pending** (carry-forward). Because the assembled coinbase can therefore *never* exceed the reservation core was told about, **a found block is always valid** — the pool can never build a coinbase that overflows its template and gets rejected by core.
+The distribution builder reserves the structural coinbase overhead, then greedily keeps the largest payouts that fit the stream's budget and **trims the smallest payouts to pending** (carry-forward). The assembled coinbase therefore fits the reservation core was told about, so a found block is valid. One window is not covered: while the autoscaler raises the budget, a job built before core's template under the larger reservation arrives can pair the previous template with the larger cut.
 
 Where a trimmed payout goes differs by mode, deliberately. **PPLNS**: the value stays inside the miners' cut as a signed pending credit and is repaid from a later block (`WithheldValue::ToOtherMiners`). **Team Mining**: it is paid to the pool (`WithheldValue::ToPool`) — there is no team ledger and no carry-forward, which is why membership is hard-capped at what the coinbase can actually pay. Under-sizing a PPLNS budget therefore costs *fairness* (a small miner waits a block or two), never *validity*.
 
@@ -143,7 +143,7 @@ Configuration is **TOML-first** (parsed by `bp-config`), grouped into sections �
 |---|---|
 | `[tdp].socket_path` | bitcoin-core IPC socket for the template streams |
 | `[pplns].coinbase_weight_budget` | PPLNS budget **floor** (required; 50 000 WU in the example config); autoscaler grows from here |
-| `[pplns.coinbase_autoscale]` | `max_weight_budget` (ceiling), `up/down_threshold`, `step_factor`, debounce, cooldown |
+| `[pplns.coinbase_autoscale]` | Optional; `enabled`, `max_weight_budget` (ceiling), `up/down_threshold`, `step_factor`, debounce, cooldown, `sample_interval_secs` |
 | `[pplns]` / `[group_solo]` (Team Mining) / `[blockparty]` | Presence switches the mode on; absent means off. Solo is always on |
 | `[solo]` / `[pplns]` / `[group_solo]` / `[blockparty]` `.fee_address` + `.fee_percent` | Each mode's own pool fee (optional on Solo) |
 | `[solo]` / `[group_solo]` / `[blockparty]` `.coinbase_weight_budget` | Per-mode fixed alt-stream reservations (Team Mining default 10 000 WU ≈ 50 members) |

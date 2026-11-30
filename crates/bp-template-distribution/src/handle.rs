@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::config::TdpConfig;
+use crate::config::{TdpCoinbaseConstraints, TdpConfig};
 use crate::error::TdpError;
 use crate::message::{apply_to_snapshot, TdpRequest, TemplateSnapshot, TemplateUpdate};
 use crate::worker::spawn_worker;
@@ -107,12 +107,11 @@ impl TdpHandle {
 
     pub async fn set_coinbase_constraints(
         &self,
-        max_additional_size: u32,
-        max_additional_sigops: u16,
+        constraints: TdpCoinbaseConstraints,
     ) -> Result<(), TdpError> {
         self.submit(TdpRequest::SetCoinbaseConstraints {
-            max_additional_size,
-            max_additional_sigops,
+            max_additional_size: constraints.max_additional_size,
+            max_additional_sigops: constraints.max_additional_sigops,
         })
         .await
     }

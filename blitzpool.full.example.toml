@@ -105,8 +105,9 @@ min_payout_sats = 10000
 # dust_sweep_enabled = true              # optional
 # abandoned_balance_days = 90            # optional: days without a share before an address leaves the window and its balance is sweepable
 
-# Optional: grow the coinbase budget automatically when miners would be
-# left out, up to max_weight_budget.
+# Optional: let the coinbase budget follow demand. It steps up before miners
+# would be left out and back down when the space goes unused, between
+# coinbase_weight_budget and max_weight_budget.
 # [pplns.coinbase_autoscale]
 # enabled = true
 # max_weight_budget = 200000

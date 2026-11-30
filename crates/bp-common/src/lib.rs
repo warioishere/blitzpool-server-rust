@@ -386,7 +386,7 @@ impl FromStr for MiningMode {
 /// handle that does not know its template would be an invalid block.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum StreamKind {
-    /// PPLNS-autoscaled stream — the primary stream every connection boots on
+    /// The PPLNS stream — the primary stream every connection boots on
     /// before its mode is resolved. Serves PPLNS.
     #[default]
     Pplns,
@@ -419,7 +419,7 @@ impl StreamKind {
         }
     }
 
-    /// `true` for the primary PPLNS-autoscaled stream every connection boots on.
+    /// `true` for the primary PPLNS stream every connection boots on.
     pub fn is_pplns(self) -> bool {
         matches!(self, StreamKind::Pplns)
     }
@@ -696,7 +696,7 @@ mod tests {
             StreamKind::for_mode(MiningMode::Blockparty),
             StreamKind::Blockparty
         );
-        // Only PPLNS stays on the autoscaled Default stream.
+        // Only PPLNS stays on the Default stream.
         assert_eq!(StreamKind::for_mode(MiningMode::Pplns), StreamKind::Pplns);
     }
 

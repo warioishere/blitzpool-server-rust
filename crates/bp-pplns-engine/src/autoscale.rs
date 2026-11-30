@@ -1,5 +1,7 @@
-//! Pure control core of the coinbase-budget autoscaler: time is passed in, so
-//! it is deterministic; the driver carries out the [`AutoscaleDecision`].
+//! Control core of the coinbase-budget autoscaler. [`Autoscaler`] is pure:
+//! time is passed in, so it is deterministic; the driver carries out the
+//! [`AutoscaleDecision`]. [`LiveBudget`] is the handle the distribution
+//! builder and the driver share.
 //! Against flapping: a hysteresis deadband, multiplicative steps that land
 //! inside that deadband, asymmetric debounce, and a cooldown between changes.
 
@@ -114,11 +116,12 @@ impl Autoscaler {
         }
     }
 
-    pub fn current_budget(&self) -> u32 {
+    #[cfg(test)]
+    fn current_budget(&self) -> u32 {
         self.current_budget
     }
 
-    /// Force the believed budget (boot reconcile, manual override); resets streaks.
+    /// Force the believed budget to what took effect; resets streaks.
     pub fn set_current_budget(&mut self, budget: u32) {
         self.current_budget = budget;
         self.up_streak = 0;

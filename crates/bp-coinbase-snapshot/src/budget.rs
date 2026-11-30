@@ -2,10 +2,9 @@
 
 //! Durable live coinbase weight budget, a Redis STRING with no TTL. It must
 //! survive a restart, or a reboot drops to the config floor and the autoscaler
-//! re-climbs from scratch. Missing or unparseable reads as `None` (config seed).
+//! re-climbs from scratch. A missing key reads as `None` (config seed).
 
 use redis::{aio::ConnectionManager, AsyncCommands, RedisError};
-use tracing::warn;
 
 /// Redis key of the PPLNS live budget. The autoscaler writes it; the API
 /// reads it to report the ceiling the running coinbase actually has.
@@ -21,36 +20,12 @@ pub async fn write_coinbase_budget(
     Ok(())
 }
 
-/// Read the persisted live budget. `Ok(None)` when missing or not a `u32`,
-/// so the caller seeds from config rather than failing.
+/// Read the persisted live budget; `Ok(None)` when the key is missing.
 pub async fn read_coinbase_budget(
     conn: &mut ConnectionManager,
     key: &str,
 ) -> Result<Option<u32>, RedisError> {
-    let raw: Option<String> = match conn.get(key).await {
-        Ok(v) => v,
-        Err(e) if is_wrongtype(&e) => {
-            warn!(key, error = %e, "coinbase budget: wrong-typed key, treating as missing");
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
-    match raw {
-        Some(s) => match s.trim().parse::<u32>() {
-            Ok(v) => Ok(Some(v)),
-            Err(_) => {
-                warn!(key, value = %s, "coinbase budget: unparseable value, treating as missing");
-                Ok(None)
-            }
-        },
-        None => Ok(None),
-    }
-}
-
-/// The server refused the command because the key holds another type. Read
-/// paths treat that as a missing value, so a legacy key never crashes them.
-pub fn is_wrongtype(e: &RedisError) -> bool {
-    e.code() == Some("WRONGTYPE")
+    conn.get(key).await
 }
 
 #[cfg(test)]
@@ -90,25 +65,6 @@ mod tests {
             read_coinbase_budget(&mut c, key).await.unwrap(),
             Some(200_000)
         );
-
-        let _: () = c.del(key).await.unwrap();
-    }
-
-    /// A hash under the budget key answers `GET` with WRONGTYPE; the read
-    /// treats it as missing. The raw `GET` shows the error is really there.
-    #[tokio::test]
-    async fn a_wrong_typed_key_reads_as_missing() {
-        let Some(mut c) = conn().await else {
-            return;
-        };
-        let key = "test:coinbase_budget:wrongtype";
-        let _: () = c.del(key).await.unwrap();
-        let _: () = c.hset(key, "field", "1").await.unwrap();
-
-        let raw: Result<Option<String>, RedisError> = c.get(key).await;
-        let err = raw.expect_err("precondition: GET on a hash must fail");
-        assert!(is_wrongtype(&err), "{err:?}");
-        assert_eq!(read_coinbase_budget(&mut c, key).await.unwrap(), None);
 
         let _: () = c.del(key).await.unwrap();
     }
