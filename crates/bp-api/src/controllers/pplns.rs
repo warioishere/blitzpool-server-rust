@@ -253,7 +253,6 @@ struct FeesResponse {
     coinbase_output_weight: u32,
     coinbase_witness_commitment_weight: u32,
     max_miner_outputs: u32,
-    max_miner_outputs_adaptive: u32,
     /// The ceiling the autoscaler may raise `coinbase_weight_budget` to;
     /// `null` while the budget is fixed.
     max_weight_budget: Option<u32>,
@@ -280,12 +279,9 @@ async fn fees(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
                 // The budget the engine cuts at: the config value while it
                 // is fixed, the autoscaled one otherwise.
                 let coinbase_weight_budget = engine.coinbase_budget().get();
-                // The blockspace cut's worst-case ceiling at this budget. The
-                // adaptive field has no mixed-type estimate behind it and
-                // reports the same value.
+                // The blockspace cut's worst-case ceiling at this budget.
                 let max_miner_outputs =
                     u32::try_from(max_coinbase_outputs(coinbase_weight_budget)).unwrap_or(u32::MAX);
-                let max_miner_outputs_adaptive = max_miner_outputs;
                 let max_weight_budget = s.pplns_budget_ceiling;
                 let max_miner_outputs_ceiling = u32::try_from(max_coinbase_outputs(
                     max_weight_budget.unwrap_or(coinbase_weight_budget),
@@ -307,7 +303,6 @@ async fn fees(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
                     coinbase_output_weight: COINBASE_OUTPUT_WEIGHT,
                     coinbase_witness_commitment_weight: COINBASE_WITNESS_COMMITMENT_WEIGHT,
                     max_miner_outputs,
-                    max_miner_outputs_adaptive,
                     max_weight_budget,
                     max_miner_outputs_ceiling,
                     min_difficulty: cfg.min_difficulty,
@@ -546,7 +541,6 @@ mod tests {
             coinbase_output_weight: 172,
             coinbase_witness_commitment_weight: 188,
             max_miner_outputs: 198,
-            max_miner_outputs_adaptive: 198,
             max_weight_budget,
             max_miner_outputs_ceiling,
             min_difficulty: 500,
