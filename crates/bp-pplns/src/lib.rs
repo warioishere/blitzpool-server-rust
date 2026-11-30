@@ -5,11 +5,11 @@
 //! and the pool output takes the residual `pay_P = T − Σpay`, so the
 //! outputs sum to `T` exactly.
 
-mod distribution;
+mod telemetry;
 mod weight;
 mod weights;
 
-pub use distribution::BudgetTelemetry;
+pub use telemetry::BudgetTelemetry;
 pub use weight::{
     budget_for_outputs, is_valid_payout_address, max_coinbase_outputs, output_weight_for_address,
     validate_fee_payout_budget, FeePayoutBudgetError, BUDGET_SAFETY_MARGIN_WU,
