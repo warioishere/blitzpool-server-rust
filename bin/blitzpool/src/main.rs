@@ -38,7 +38,6 @@ mod jdp;
 mod jdp_hooks;
 mod join_request_notify;
 mod listeners;
-mod live_mode_marker;
 mod live_sessions;
 mod membership;
 mod network_difficulty;
@@ -746,7 +745,6 @@ async fn main() -> ExitCode {
                 .session_persistence
                 .as_ref()
                 .expect("payout mode spawns session persistence"),
-            handles.redis.clone(),
         );
         // Dedicated connections: a blocking XREAD would head-of-line-block a
         // shared multiplexed one.

@@ -144,17 +144,16 @@ async fn dissolving_a_blockparty_drops_its_admins_cached_mode() {
     let app = build_router(Arc::new(state));
     let token = ("x-blockparty-admin-token", created.admin_token.as_str());
 
-    // A draft party does not route yet; the lone admin's confirmation makes
-    // it ready the moment it goes to confirming.
-    assert_eq!(mode(&app, admin).await, "solo");
-    let req = Request::post(format!("/api/blockparty/{id}/transition-confirming"))
-        .header(token.0, token.1)
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let (status, body) = send(&app, req).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "ready", "precondition");
+    // A party reports its admin from the draft on.
     assert_eq!(mode(&app, admin).await, "blockparty");
+    // A change that bypasses the services leaves the cached mode standing:
+    // the cache is what the dissolve below has to clear.
+    sqlx::query(r#"DELETE FROM blockparty_member WHERE "groupId" = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode(&app, admin).await, "blockparty", "precondition");
 
     let req = Request::post(format!("/api/blockparty/{id}/dissolve"))
         .header(token.0, token.1)

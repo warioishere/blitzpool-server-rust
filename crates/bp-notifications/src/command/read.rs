@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bp_blockparty::BlockpartyStatus;
 use bp_client_live::{hashrate_for_addresses, pool_hashrate};
-use bp_common::{short_address, AddressId, MiningMode};
+use bp_common::{short_address, AddressId};
 use bp_db::{
     find_address_settings, find_blockparty_group, find_blockparty_member_by_address,
     find_clients_by_address, find_group, find_group_block_history_of_recent_blocks,
@@ -500,7 +500,7 @@ pub(super) async fn build_pplns_status(
         .filter_map(|d| AddressId::new(d.address.clone()).ok())
         .chain(std::iter::once(address.clone()))
         .collect();
-    let mining_pplns = mining_pplns_now(redis, &window_addresses).await;
+    let mining_pplns = mining_pplns_now(pplns, &window_addresses).await;
     let pplns_addresses: Vec<AddressId> = window_addresses
         .into_iter()
         .filter(|a| a != address && mining_pplns.contains(a))
@@ -626,47 +626,33 @@ pub(super) async fn build_pplns_status(
     }
 }
 
-/// The addresses whose live mode marker says PPLNS: the mode their last
-/// accepted share was mined in, as the API's mode resolution reads it. A
-/// Redis error reads as none.
-async fn mining_pplns_now(
-    redis: Option<&ConnectionManager>,
-    addresses: &[AddressId],
-) -> HashSet<AddressId> {
-    let Some(redis) = redis else {
-        return HashSet::new();
-    };
-    if addresses.is_empty() {
-        return HashSet::new();
-    }
-    let keys: Vec<String> = addresses
-        .iter()
-        .map(|a| bp_mining_mode::live_mode_marker_key(a.as_str()))
-        .collect();
-    let mut conn = redis.clone();
-    let markers: Vec<Option<String>> = match redis::cmd("MGET")
-        .arg(&keys)
-        .query_async(&mut conn)
-        .await
-    {
-        Ok(m) => m,
+/// How recent an address's last PPLNS share must be for its hashrate to
+/// count as mined on PPLNS now.
+const MINING_PPLNS_NOW_MS: i64 = 5 * 60 * 1000;
+
+/// The addresses whose latest PPLNS share is at most
+/// [`MINING_PPLNS_NOW_MS`] old. A read error reads as none.
+async fn mining_pplns_now(pplns: &PplnsEngine, addresses: &[AddressId]) -> HashSet<AddressId> {
+    match pplns.reader().last_share_ms(addresses).await {
+        Ok(last) => recent_pplns(addresses, &last, Utc::now().timestamp_millis()),
         Err(e) => {
-            warn!(target: "bp_notifications::command::read", error = %e, "pplns_status: mode markers");
-            return HashSet::new();
+            warn!(target: "bp_notifications::command::read", error = %e, "pplns_status: last PPLNS shares");
+            HashSet::new()
         }
-    };
-    marked_pplns(addresses, &markers)
+    }
 }
 
-/// The addresses whose marker (same order) names PPLNS; a missing or unknown
-/// marker is not PPLNS.
-fn marked_pplns(addresses: &[AddressId], markers: &[Option<String>]) -> HashSet<AddressId> {
+/// The addresses whose last PPLNS share (same order) is at most
+/// [`MINING_PPLNS_NOW_MS`] before `now_ms`.
+fn recent_pplns(
+    addresses: &[AddressId],
+    last_share_ms: &[Option<i64>],
+    now_ms: i64,
+) -> HashSet<AddressId> {
     addresses
         .iter()
-        .zip(markers)
-        .filter(|(_, m)| {
-            m.as_deref().and_then(|m| m.parse::<MiningMode>().ok()) == Some(MiningMode::Pplns)
-        })
+        .zip(last_share_ms)
+        .filter(|(_, last)| last.is_some_and(|last| now_ms - last <= MINING_PPLNS_NOW_MS))
         .map(|(a, _)| a.clone())
         .collect()
 }
@@ -1465,18 +1451,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_pplns_marker_counts_as_mining_pplns() {
+    fn only_a_recent_pplns_share_counts_as_mining_pplns() {
         let a = |s: &str| AddressId::new(s).unwrap();
-        let addresses = [a("bc1qpplns"), a("bc1qsolo"), a("bc1qnone"), a("bc1qjunk")];
-        let markers = [
-            Some(MiningMode::Pplns.as_str().to_string()),
-            Some(MiningMode::Solo.as_str().to_string()),
+        let addresses = [a("bc1qrecent"), a("bc1qedge"), a("bc1qold"), a("bc1qnone")];
+        let now = 1_790_000_000_000;
+        let last = [
+            Some(now - 1_000),
+            Some(now - MINING_PPLNS_NOW_MS),
+            Some(now - MINING_PPLNS_NOW_MS - 1),
             None,
-            Some("garbage".to_string()),
         ];
         assert_eq!(
-            marked_pplns(&addresses, &markers),
-            HashSet::from([a("bc1qpplns")])
+            recent_pplns(&addresses, &last, now),
+            HashSet::from([a("bc1qrecent"), a("bc1qedge")])
         );
     }
 

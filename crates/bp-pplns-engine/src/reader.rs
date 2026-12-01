@@ -47,6 +47,18 @@ impl ReaderView<'_> {
 }
 
 impl ReaderView<'_> {
+    /// The share time (ms) of each address's latest PPLNS share, in the order
+    /// given; `None` for an address with none on record.
+    pub async fn last_share_ms(
+        &self,
+        addresses: &[AddressId],
+    ) -> Result<Vec<Option<i64>>, EngineError> {
+        let addresses: Vec<&str> = addresses.iter().map(AddressId::as_str).collect();
+        Ok(self.engine.window().read_last_share_ms(&addresses).await?)
+    }
+}
+
+impl ReaderView<'_> {
     /// How many miners the most recently built coinbase pays, as opposed to
     /// [`WindowStats::miner_count`], which counts every address in the window.
     pub async fn published_output_count(&self) -> Result<Option<u32>, EngineError> {

@@ -199,14 +199,6 @@ async fn root_inner(state: &SharedState) -> Result<RootResponse, ApiError> {
 
 // ─── /api/pplns/mode/:address ─────────────────────────────────────
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ModeResponse {
-    mode: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group_id: Option<String>,
-}
-
 async fn mode(
     State(state): State<SharedState>,
     Path(address): Path<String>,
@@ -216,12 +208,9 @@ async fn mode(
     let s = state.clone();
     let bytes = state
         .cache
-        .get_or_fetch::<ModeResponse, _, ApiError>(key, TtlKind::PplnsMode, async move {
+        .get_or_fetch::<crate::mode::ModeFields, _, ApiError>(key, TtlKind::PplnsMode, async move {
             let resolved = crate::mode::resolve_address_mode(&s, &addr).await?;
-            Ok(ModeResponse {
-                mode: resolved.mode().as_str(),
-                group_id: resolved.group_id().map(|g| g.to_string()),
-            })
+            Ok(resolved.into())
         })
         .await?;
     Ok(JsonBytes(bytes))

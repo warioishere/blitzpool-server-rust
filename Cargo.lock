@@ -952,7 +952,6 @@ name = "bp-mining-mode"
 version = "2.4.6"
 dependencies = [
  "bp-common",
- "tokio",
  "uuid",
 ]
 
@@ -994,7 +993,6 @@ dependencies = [
  "bp-group-solo-engine",
  "bp-http",
  "bp-mining-job",
- "bp-mining-mode",
  "bp-pplns-engine",
  "bp-test-support",
  "chrono",

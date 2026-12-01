@@ -26,9 +26,7 @@ use crate::response_cache::ResponseCache;
 /// the axum router; the hook impls are injected at bin level.
 pub struct AppState {
     pub pool: PgPool,
-    /// Redis connection — used by the mode endpoint to read the live
-    /// port-marker (`miner:{address}:mode`, 5-min TTL) as step 1 of
-    /// the resolution chain.
+    /// Redis connection for the live state (hashrates, sessions, uptime).
     pub redis: Option<RedisConn>,
     pub pplns: Option<Arc<PplnsEngine>>,
     /// `max_weight_budget` of `[pplns.coinbase_autoscale]` while it is enabled:

@@ -14,5 +14,3 @@ workspace = true
 bp-common = { workspace = true }
 uuid = { workspace = true }
 
-[dev-dependencies]
-tokio = { workspace = true }

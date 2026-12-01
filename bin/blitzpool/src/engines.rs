@@ -564,7 +564,6 @@ pub(crate) fn build_accepted_sinks(
     group_solo: Option<&GroupSoloEngine>,
     stats: &ShareStatsEngineHandle,
     session_persistence: &SessionPersistenceEngineHandle,
-    redis: redis::aio::ConnectionManager,
 ) -> AcceptedSinkSet {
     let mut money: Vec<Arc<dyn SharedAcceptedShareSink>> = Vec::new();
     if let Some(p) = pplns {
@@ -577,10 +576,6 @@ pub(crate) fn build_accepted_sinks(
     let aux: Vec<Arc<dyn SharedAcceptedShareSink>> = vec![
         Arc::new(ShareStatsAcceptedSink::new(stats.accumulators())),
         Arc::new(session_persistence.client_row_touch_sink()),
-        Arc::new(crate::live_mode_marker::LiveModeMarkerSink::new(
-            redis,
-            Arc::new(bp_mining_mode::MarkDebouncer::new()),
-        )),
     ];
     AcceptedSinkSet { money, aux }
 }

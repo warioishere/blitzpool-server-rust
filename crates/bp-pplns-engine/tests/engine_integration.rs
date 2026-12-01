@@ -1516,3 +1516,40 @@ async fn a_settlement_waits_while_another_holds_the_settlement_lock() {
     cleanup_addr(&h.pool, ADDR_A, &[height]).await;
     drop_harness(h).await;
 }
+
+/// Each address's latest PPLNS share time, raised by a newer share and not
+/// lowered by an older one; an address with no share reads `None`.
+#[tokio::test]
+async fn last_share_ms_reads_each_addresss_newest_share_time() {
+    let prefix = "test_engine_last_share_";
+    let Some(harness) = spawn_or_skip(22, prefix).await else {
+        return;
+    };
+    let engine = &harness.engine;
+    let a = AddressId::new(format!("{prefix}a")).unwrap();
+    let b = AddressId::new(format!("{prefix}b")).unwrap();
+    let none = AddressId::new(format!("{prefix}none")).unwrap();
+    let (t2, t3, t5) = (ts(2), ts(3), ts(5));
+    engine
+        .record_share(None, a.as_str(), 10.0, t5)
+        .await
+        .unwrap();
+    engine
+        .record_share(None, a.as_str(), 10.0, t2)
+        .await
+        .unwrap();
+    engine
+        .record_share(None, b.as_str(), 10.0, t3)
+        .await
+        .unwrap();
+
+    let got = engine
+        .reader()
+        .last_share_ms(&[a, none, b])
+        .await
+        .expect("read");
+    assert_eq!(got, vec![Some(t5 as i64), None, Some(t3 as i64)]);
+    assert!(engine.reader().last_share_ms(&[]).await.unwrap().is_empty());
+
+    drop_harness(harness).await;
+}

@@ -417,9 +417,8 @@ pub mod redis_db {
     /// Wide enough for the largest binary's number of connects.
     pub const RANGE: u16 = 32;
 
-    /// Index 0 of this range is shared, unflushed, by the `live_mode_marker`
-    /// tests and the `bp-coinbase-snapshot` lib tests (namespaced keys): never
-    /// flush it.
+    /// Index 0 of this range is used, unflushed, by the `bp-coinbase-snapshot`
+    /// lib tests (namespaced keys): never flush it.
     pub const BLITZPOOL_BIN: u16 = 0;
     /// Index 31 of this range is lent to the `bp-notifications` lib tests
     /// (`/team_status`): don't claim it here.

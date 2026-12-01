@@ -256,6 +256,9 @@ async fn rejected(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientResponse {
+    /// Left out when it cannot be read, like the live half on a Redis blip.
+    #[serde(flatten)]
+    mode: Option<crate::mode::ModeFields>,
     best_difficulty: Option<u64>,
     workers_count: usize,
     #[serde(serialize_with = "crate::time_range::ser_f64_jsnum")]
@@ -315,7 +318,15 @@ async fn by_address(
                     .into_iter()
                     .map(|r| (r.worker, format!("{:08x}", r.prefix)))
                     .collect();
+            let mode = match crate::mode::resolve_address_mode(&s, &addr).await {
+                Ok(mode) => Some(mode.into()),
+                Err(err) => {
+                    tracing::warn!(target: "bp_api", %err, "client: mode unavailable");
+                    None
+                }
+            };
             Ok(ClientResponse {
+                mode,
                 best_difficulty,
                 workers_count: clients.len(),
                 total_shares,
@@ -602,14 +613,17 @@ struct StatusResponse {
 /// Response-cache key of `/api/client/:address`, which also serves each
 /// worker's custom extranonce.
 pub(crate) fn client_info_cache_key(addr: &AddressId) -> String {
-    format!("CLIENT_INFO_{}", addr.as_str())
+    format!("{CLIENT_INFO_PREFIX}{}", addr.as_str())
 }
+
+/// Key prefix of every cached `/api/client/:address` answer.
+pub(crate) const CLIENT_INFO_PREFIX: &str = "CLIENT_INFO_";
 
 /// Drop every cached entry whose key references `addr`. Called by
 /// the three mutating endpoints so the next read sees fresh data.
 async fn invalidate_address_cache(state: &SharedState, addr: &AddressId) {
     for prefix in [
-        "CLIENT_INFO_",
+        CLIENT_INFO_PREFIX,
         "CLIENT_CHART_",
         "CLIENT_WORKER_SHARES_",
         "CLIENT_WORKERS_",

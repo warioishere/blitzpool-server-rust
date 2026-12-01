@@ -595,6 +595,27 @@ impl WindowStore {
         })
     }
 
+    /// The share time (ms) of each address's latest PPLNS share, in the order
+    /// given; `None` for an address with none on record.
+    pub async fn read_last_share_ms(
+        &self,
+        addresses: &[&str],
+    ) -> Result<Vec<Option<i64>>, WindowError> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn.clone();
+        let raw: Vec<Option<String>> = redis::cmd("HMGET")
+            .arg(KEY_WINDOW_LAST_SHARE)
+            .arg(addresses)
+            .query_async(&mut conn)
+            .await?;
+        Ok(raw
+            .into_iter()
+            .map(|seen| seen.and_then(|seen| seen.parse().ok()))
+            .collect())
+    }
+
     /// Record how many miners the coinbase just built pays, kept for
     /// [`PUBLISHED_OUTPUTS_TTL_SECS`].
     pub async fn write_published_outputs(&self, count: usize) -> Result<(), WindowError> {

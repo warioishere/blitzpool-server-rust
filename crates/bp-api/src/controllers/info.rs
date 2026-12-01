@@ -383,9 +383,10 @@ async fn client_block_template(
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0);
 
-                // The same resolution `/api/pplns/mode/:address` reports, so
-                // the preview shows the mode the pool is actually using.
-                let resolved = crate::mode::resolve_address_mode(&s, &addr).await?;
+                // The mode `/api/pplns/mode/:address` reports. A Blockparty
+                // member sees its party's coinbase, though one that mines
+                // anyway mines in its port's mode.
+                let resolved = crate::mode::resolve_address_mode(&s, &addr).await?.mode;
 
                 // Group-Solo names a finder from the window (see
                 // `preview_finder`); every other mode builds for the asker.

@@ -13,6 +13,7 @@ use axum::{
     Router,
 };
 use bp_common::AddressId;
+use bp_mining_mode::MiningModeResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -62,7 +63,7 @@ async fn challenge(
 ) -> Result<Json<ChallengeResponse>, ApiError> {
     let address = parse_supported_address(&body.address, state.network)?;
     // Up front, so no one signs for a token that could never set an override.
-    ensure_solo_eligible(&state.pool, state.pplns.as_deref(), &address).await?;
+    ensure_solo_eligible(&state, &address).await?;
     issue_challenge(&state, &address, ChallengePurpose::Extranonce).await
 }
 
@@ -171,7 +172,7 @@ async fn set(
         entries.push((worker, prefix));
     }
 
-    ensure_solo_eligible(&state.pool, state.pplns.as_deref(), &address).await?;
+    ensure_solo_eligible(&state, &address).await?;
     verify_token(&state.pool, &address, &bearer_token(&headers)).await?;
 
     let now = bp_common::now_ms();
@@ -253,45 +254,22 @@ fn parse_prefix(raw: &str) -> Result<u32, ApiError> {
     Ok(prefix)
 }
 
-/// Refuses an address that cannot mine Solo, whose override the core would never
-/// apply: group or Blockparty members, and addresses with live PPLNS window
-/// shares. An offline PPLNS miner slips through; the core Solo gate drops that.
+/// Refuses an address whose mode is not Solo, whose override the core would
+/// never apply. A PPLNS miner whose first shares have not reached the window
+/// yet slips through; the core Solo gate drops that.
 async fn ensure_solo_eligible(
-    pool: &PgPool,
-    pplns: Option<&bp_pplns_engine::engine::PplnsEngine>,
+    state: &crate::state::AppState,
     address: &AddressId,
 ) -> Result<(), ApiError> {
-    let in_group = bp_db::find_group_member_by_address(pool, address)
+    match crate::mode::resolve_address_mode(state, address)
         .await?
-        .is_some();
-    let in_blockparty = bp_db::find_blockparty_member_by_address(pool, address)
-        .await?
-        .is_some();
-    if in_group || in_blockparty {
-        return Err(en_error("not-solo-mode", StatusCode::CONFLICT));
+        .mode
+    {
+        MiningModeResult::Solo => Ok(()),
+        MiningModeResult::Pplns
+        | MiningModeResult::GroupSolo(_)
+        | MiningModeResult::Blockparty(_) => Err(en_error("not-solo-mode", StatusCode::CONFLICT)),
     }
-    // A read error allows: the core Solo gate is the guarantee, this is only
-    // an earlier, clearer rejection.
-    if let Some(engine) = pplns {
-        match engine.reader().address_status(address.as_str()).await {
-            Ok(status) if pplns_active(status.as_ref()) => {
-                return Err(en_error("not-solo-mode", StatusCode::CONFLICT));
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                %e,
-                "custom-en: PPLNS window check failed; allowing (core Solo gate still enforces it)"
-            ),
-        }
-    }
-    Ok(())
-}
-
-/// Live window shares only: a balance-only past miner may have switched to Solo.
-fn pplns_active(status: Option<&bp_pplns_engine::reader::AddressStatus>) -> bool {
-    status
-        .map(|s| s.current_window_shares > 0.0)
-        .unwrap_or(false)
 }
 
 /// `UNIQUE (address, prefix)` is a user error, not a 500: two Solo workers on
@@ -314,22 +292,6 @@ fn en_error(code: &'static str, status: StatusCode) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Only live window shares block; a balance-only past PPLNS miner passes.
-    #[test]
-    fn pplns_active_gates_on_live_window_shares() {
-        use bp_pplns_engine::reader::AddressStatus;
-        let with_shares = |shares: f64, balance: i64| AddressStatus {
-            address: "bc1qexample".to_string(),
-            balance_sats: balance,
-            total_paid_sats: 0,
-            current_window_shares: shares,
-            current_window_percent: 0.0,
-        };
-        assert!(!pplns_active(None));
-        assert!(pplns_active(Some(&with_shares(0.5, 0))));
-        assert!(!pplns_active(Some(&with_shares(0.0, 12_345))));
-    }
 
     #[test]
     fn parse_prefix_accepts_the_unowned_range() {
