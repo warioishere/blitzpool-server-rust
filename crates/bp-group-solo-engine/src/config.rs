@@ -4,10 +4,11 @@
 //! `[group_solo]`; per-group settings live in the `pplns_group` row.
 
 use bp_common::{AddressId, Sats};
-use bp_pplns::{
-    validate_fee_payout_budget, FeePayoutBudgetError, DEFAULT_COINBASE_WEIGHT_BUDGET,
-    DEFAULT_MIN_PAYOUT_SATS,
-};
+use bp_pplns::{validate_fee_payout_budget, FeePayoutBudgetError, DEFAULT_MIN_PAYOUT_SATS};
+
+/// Fits about 50 worst-case member outputs. Equal to the `[group_solo]`
+/// section's default, which is what a pool without its own value runs with.
+pub const DEFAULT_COINBASE_WEIGHT_BUDGET: u32 = 10_000;
 
 /// Engine-wide construction knobs; [`Self::new`] fills every knob but the
 /// fee address with its default.

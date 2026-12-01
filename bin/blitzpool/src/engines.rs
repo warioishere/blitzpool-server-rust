@@ -707,6 +707,14 @@ mod tests {
         assert_eq!(built.min_payout_sats, Sats(7_000));
     }
 
+    #[test]
+    fn the_group_solo_engine_default_budget_is_the_config_default() {
+        assert_eq!(
+            bp_group_solo_engine::config::DEFAULT_COINBASE_WEIGHT_BUDGET,
+            bp_config::default_group_solo_coinbase_weight_budget()
+        );
+    }
+
     /// BIP-173 testnet vector: valid, but not on mainnet.
     const TESTNET_ADDR: &str = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
     const MAINNET_ADDR: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
