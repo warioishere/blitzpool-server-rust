@@ -95,6 +95,24 @@ async fn block_template_returns_503_when_tdp_unwired() {
 }
 
 #[tokio::test]
+async fn next_block_payouts_returns_503_when_rpc_unwired() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let router = build_router(minimal_state(pool));
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/client/bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq/next-block-payouts")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn health_returns_ok_with_database_check() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;

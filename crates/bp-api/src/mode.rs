@@ -28,7 +28,7 @@ pub(crate) fn mode_cache_key(address: &AddressId) -> String {
 }
 
 /// Drop every cached answer that shows a mode: `/api/pplns/mode`,
-/// `/api/client/:address` and the block-template preview. All addresses,
+/// `/api/client/:address` and the two next-block previews. All addresses,
 /// because a dissolve has deleted the members it moved by the time it reports.
 async fn forget_cached_modes(cache: &ResponseCache) {
     cache.invalidate_prefix(MODE_CACHE_PREFIX).await;
@@ -37,6 +37,9 @@ async fn forget_cached_modes(cache: &ResponseCache) {
         .await;
     cache
         .invalidate_prefix(crate::controllers::info::CLIENT_BLOCK_TEMPLATE_PREFIX)
+        .await;
+    cache
+        .invalidate_prefix(crate::controllers::info::CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX)
         .await;
 }
 
@@ -199,6 +202,7 @@ mod tests {
         for key in [
             "PPLNS_MODE_a",
             "CLIENT_BLOCK_TEMPLATE_a",
+            "CLIENT_NEXT_BLOCK_PAYOUTS_a",
             "CLIENT_INFO_a",
             "CLIENT_CHART_a",
         ] {
@@ -211,6 +215,7 @@ mod tests {
         // A dropped entry is fetched again (2); a kept one still answers 1.
         assert_eq!(&cached("PPLNS_MODE_a", 2).await[..], b"2");
         assert_eq!(&cached("CLIENT_BLOCK_TEMPLATE_a", 2).await[..], b"2");
+        assert_eq!(&cached("CLIENT_NEXT_BLOCK_PAYOUTS_a", 2).await[..], b"2");
         assert_eq!(&cached("CLIENT_INFO_a", 2).await[..], b"2");
         assert_eq!(&cached("CLIENT_CHART_a", 2).await[..], b"1");
     }

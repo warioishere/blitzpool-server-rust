@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::error::ApiError;
 use crate::response_cache::{JsonBytes, TtlKind};
-use crate::state::SharedState;
+use crate::state::{AppState, SharedState};
 
 pub(crate) fn routes() -> Router<SharedState> {
     Router::new()
@@ -33,6 +33,10 @@ pub(crate) fn routes() -> Router<SharedState> {
         .route(
             "/api/client/{address}/block-template",
             get(client_block_template),
+        )
+        .route(
+            "/api/client/{address}/next-block-payouts",
+            get(client_next_block_payouts),
         )
         .route("/api/info/chart", get(chart))
         .route("/api/info/accepted", get(accepted))
@@ -250,17 +254,7 @@ async fn block_template(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Raw `getblocktemplate` passthrough: the UI's template preview needs
     // the whole document, not the SV2 subset a TDP snapshot carries.
-    let rpc = state
-        .bitcoin_rpc
-        .as_ref()
-        .ok_or(ApiError::Unavailable("bitcoin-rpc not wired"))?;
-    let template: serde_json::Value = rpc
-        .call(
-            "getblocktemplate",
-            serde_json::json!([{"rules": ["segwit", "taproot"]}]),
-        )
-        .await?;
-    Ok(Json(template))
+    Ok(Json(fetch_block_template(&state).await?))
 }
 
 /// From the template's `coinbasevalue`, the same value the live coinbase is
@@ -277,16 +271,7 @@ struct NextBlockReward {
 async fn next_block_reward(
     State(state): State<SharedState>,
 ) -> Result<Json<NextBlockReward>, ApiError> {
-    let rpc = state
-        .bitcoin_rpc
-        .as_ref()
-        .ok_or(ApiError::Unavailable("bitcoin-rpc not wired"))?;
-    let template: serde_json::Value = rpc
-        .call(
-            "getblocktemplate",
-            serde_json::json!([{"rules": ["segwit", "taproot"]}]),
-        )
-        .await?;
+    let template = fetch_block_template(&state).await?;
     let reward_sats = template
         .get("coinbasevalue")
         .and_then(|v| v.as_u64())
@@ -353,6 +338,101 @@ struct ClientBlockTemplateResponse {
 /// Prefix of the `/api/client/:address/block-template` cache keys.
 pub(crate) const CLIENT_BLOCK_TEMPLATE_PREFIX: &str = "CLIENT_BLOCK_TEMPLATE_";
 
+/// Prefix of the `/api/client/:address/next-block-payouts` cache keys.
+pub(crate) const CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX: &str = "CLIENT_NEXT_BLOCK_PAYOUTS_";
+
+/// The `getblocktemplate` both previews build from.
+async fn fetch_block_template(s: &AppState) -> Result<serde_json::Value, ApiError> {
+    let rpc = s
+        .bitcoin_rpc
+        .as_ref()
+        .ok_or(ApiError::Unavailable("bitcoin-rpc not wired"))?;
+    Ok(rpc
+        .call(
+            "getblocktemplate",
+            serde_json::json!([{"rules": ["segwit", "taproot"]}]),
+        )
+        .await?)
+}
+
+/// The template's `coinbasevalue`, 0 when it has none.
+fn template_reward_sats(template: &serde_json::Value) -> u64 {
+    template
+        .get("coinbasevalue")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+}
+
+/// What the next block pays when `addr` asks for a preview.
+struct PayoutPreview {
+    mode: MiningModeResult,
+    /// The pool's own per-mode build, so the preview pays what the job would.
+    built: bp_mining_job::ResolvedPayouts,
+    /// Group-Solo only: the member the preview names as finder (see
+    /// `preview_finder`).
+    finder: Option<String>,
+}
+
+impl PayoutPreview {
+    async fn build(
+        s: &AppState,
+        addr: &bp_common::AddressId,
+        reward_sats: u64,
+    ) -> Result<Self, ApiError> {
+        // The mode `/api/pplns/mode/:address` reports. A Blockparty member
+        // sees its party's coinbase, though one that mines anyway mines in
+        // its port's mode.
+        let mode = crate::mode::resolve_address_mode(s, addr).await?.mode;
+
+        // Group-Solo names a finder from the window (see `preview_finder`);
+        // every other mode builds for the asker.
+        let mut finder: Option<String> = None;
+        let job_for = match mode {
+            MiningModeResult::GroupSolo(gid) => match s.group_solo.as_ref() {
+                Some(engine) => {
+                    let window = engine
+                        .reader()
+                        .round_stats(gid)
+                        .await
+                        .map(|stats| stats.per_address)
+                        .unwrap_or_default();
+                    let named = preview_finder(addr, &window);
+                    finder = Some(named.as_str().to_string());
+                    named
+                }
+                // Without the engine the build is empty; no finder to name.
+                None => addr.clone(),
+            },
+            MiningModeResult::Solo | MiningModeResult::Pplns | MiningModeResult::Blockparty(_) => {
+                addr.clone()
+            }
+        };
+        let engines = bp_mode_payouts::ModeEngines {
+            pplns: s.pplns.as_deref(),
+            group_solo: s.group_solo.as_deref(),
+            blockparty: s.blockparty.as_deref().map(|bp| bp.payouts()),
+            solo_fee: &s.solo_fee,
+        };
+        let built = engines.payouts_at(mode, &job_for, reward_sats).await;
+        Ok(Self {
+            mode,
+            built,
+            finder,
+        })
+    }
+}
+
+/// Each output of `entries` with its share of `reward_sats`.
+fn payout_information(
+    entries: Vec<bp_mining_job::PayoutEntry>,
+    reward_sats: u64,
+) -> Vec<PayoutInfoEntry> {
+    entries
+        .into_iter()
+        .map(|p| PayoutInfoEntry::of_reward(p.address, p.sats, reward_sats))
+        .collect()
+}
+
 async fn client_block_template(
     State(state): State<SharedState>,
     Path(address): Path<String>,
@@ -368,68 +448,15 @@ async fn client_block_template(
             key,
             TtlKind::ClientBlockTemplate,
             async move {
-                let rpc = s
-                    .bitcoin_rpc
-                    .as_ref()
-                    .ok_or(ApiError::Unavailable("bitcoin-rpc not wired"))?;
-                let template: serde_json::Value = rpc
-                    .call(
-                        "getblocktemplate",
-                        serde_json::json!([{"rules": ["segwit", "taproot"]}]),
-                    )
-                    .await?;
-                let reward_sats = template
-                    .get("coinbasevalue")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-
-                // The mode `/api/pplns/mode/:address` reports. A Blockparty
-                // member sees its party's coinbase, though one that mines
-                // anyway mines in its port's mode.
-                let resolved = crate::mode::resolve_address_mode(&s, &addr).await?.mode;
-
-                // Group-Solo names a finder from the window (see
-                // `preview_finder`); every other mode builds for the asker.
-                let mut previewed_finder: Option<String> = None;
-                let job_for = match resolved {
-                    MiningModeResult::GroupSolo(gid) => match s.group_solo.as_ref() {
-                        Some(engine) => {
-                            let window = engine
-                                .reader()
-                                .round_stats(gid)
-                                .await
-                                .map(|stats| stats.per_address)
-                                .unwrap_or_default();
-                            let finder = preview_finder(&addr, &window);
-                            previewed_finder = Some(finder.as_str().to_string());
-                            finder
-                        }
-                        // Without the engine the build is empty; no finder to name.
-                        None => addr.clone(),
-                    },
-                    MiningModeResult::Solo
-                    | MiningModeResult::Pplns
-                    | MiningModeResult::Blockparty(_) => addr.clone(),
-                };
-                // The pool's own per-mode build, so the preview pays what the
-                // job would.
-                let engines = bp_mode_payouts::ModeEngines {
-                    pplns: s.pplns.as_deref(),
-                    group_solo: s.group_solo.as_deref(),
-                    blockparty: s.blockparty.as_deref().map(|bp| bp.payouts()),
-                    solo_fee: &s.solo_fee,
-                };
-                let built = engines.payouts_at(resolved, &job_for, reward_sats).await;
+                let template = fetch_block_template(&s).await?;
+                let reward_sats = template_reward_sats(&template);
+                let preview = PayoutPreview::build(&s, &addr, reward_sats).await?;
                 // The identifier the job writes into its scriptSig, group tag
                 // included.
-                let tag = coinbase_tag_for(&s.pool, resolved).await?;
-                let built = built.with_coinbase_tag(tag);
+                let tag = coinbase_tag_for(&s.pool, preview.mode).await?;
+                let built = preview.built.with_coinbase_tag(tag);
                 let identifier = built.coinbase_identifier(&s.pool_identifier);
-                let payouts: Vec<PayoutInfoEntry> = built
-                    .entries
-                    .into_iter()
-                    .map(|p| PayoutInfoEntry::of_reward(p.address, p.sats, reward_sats))
-                    .collect();
+                let payouts = payout_information(built.entries, reward_sats);
 
                 let (coinbase_tx_hex, block_hex) = if payouts.is_empty() {
                     (String::new(), String::new())
@@ -439,12 +466,48 @@ async fn client_block_template(
                 };
                 Ok(ClientBlockTemplateResponse {
                     block_template: template,
-                    mode: resolved.mode().as_str(),
+                    mode: preview.mode.mode().as_str(),
                     payout_information: payouts,
-                    group_id: resolved.group_id().map(|g| g.to_string()),
+                    group_id: preview.mode.group_id().map(|g| g.to_string()),
                     block_hex,
                     coinbase_tx_hex,
-                    preview_finder: previewed_finder,
+                    preview_finder: preview.finder,
+                })
+            },
+        )
+        .await?;
+    Ok(JsonBytes(bytes))
+}
+
+/// The two fields of the block-template preview that say what it pays,
+/// without the template and the assembled block.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NextBlockPayoutsResponse {
+    mode: &'static str,
+    payout_information: Vec<PayoutInfoEntry>,
+}
+
+async fn client_next_block_payouts(
+    State(state): State<SharedState>,
+    Path(address): Path<String>,
+) -> Result<JsonBytes, ApiError> {
+    use bp_common::AddressId;
+
+    let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
+    let key = format!("{CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX}{}", addr.as_str());
+    let s = state.clone();
+    let bytes = state
+        .cache
+        .get_or_fetch::<NextBlockPayoutsResponse, _, ApiError>(
+            key,
+            TtlKind::ClientBlockTemplate,
+            async move {
+                let reward_sats = template_reward_sats(&fetch_block_template(&s).await?);
+                let preview = PayoutPreview::build(&s, &addr, reward_sats).await?;
+                Ok(NextBlockPayoutsResponse {
+                    mode: preview.mode.mode().as_str(),
+                    payout_information: payout_information(preview.built.entries, reward_sats),
                 })
             },
         )
@@ -1510,6 +1573,28 @@ mod tests {
         assert!(without.get("previewFinder").is_none());
         let with = serde_json::to_value(response(Some("bc1qfinder"))).unwrap();
         assert_eq!(with["previewFinder"], "bc1qfinder");
+    }
+
+    /// The slim preview carries what it pays and nothing of the template.
+    #[test]
+    fn next_block_payouts_carry_only_the_mode_and_the_payouts() {
+        let response = NextBlockPayoutsResponse {
+            mode: "pplns",
+            payout_information: payout_information(
+                vec![bp_mining_job::PayoutEntry {
+                    address: "bc1qminer".to_string(),
+                    sats: 25,
+                }],
+                100,
+            ),
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({
+                "mode": "pplns",
+                "payoutInformation": [{"address": "bc1qminer", "percent": 25, "sats": 25}],
+            })
+        );
     }
 
     #[test]

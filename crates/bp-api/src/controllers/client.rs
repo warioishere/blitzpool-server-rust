@@ -634,6 +634,7 @@ async fn invalidate_address_cache(state: &SharedState, addr: &AddressId) {
         "CLIENT_WORKER_GROUP_",
         "CLIENT_WORKER_SESSION_",
         super::info::CLIENT_BLOCK_TEMPLATE_PREFIX,
+        super::info::CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX,
     ] {
         let full = format!("{prefix}{}", addr.as_str());
         state.cache.invalidate_prefix(&full).await;
