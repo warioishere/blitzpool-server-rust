@@ -131,7 +131,8 @@ mod tests {
     use crate::tokens::Token;
     use bp_common::AddressId;
 
-    const SCRIPT_SIG_PREFIX: [u8; 3] = [0x03, 0xC8, 0x00];
+    /// The BIP-34 height push, then the opcode pushing the extranonce slot.
+    const SCRIPT_SIG_PREFIX: [u8; 4] = [0x02, 0xC8, 0x00, SLOT as u8];
     const SLOT: usize = 8;
 
     /// A declared coinbase split at the extranonce slot.
@@ -326,8 +327,8 @@ mod tests {
         for (label, prefix) in [
             ("empty", &[][..]),
             ("truncated", &SCRIPT_SIG_PREFIX[..2]),
-            ("different", &[0x03, 0xC9][..]),
-            ("extended", &[0x03, 0xC8, 0x00, 0xFF][..]),
+            ("different", &[0x02, 0xC9, 0x00, SLOT as u8][..]),
+            ("extended", &[0x02, 0xC8, 0x00, SLOT as u8, 0xFF][..]),
         ] {
             let mut m = mined_from(&binding);
             m.coinbase_prefix = prefix;

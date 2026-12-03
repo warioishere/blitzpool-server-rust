@@ -647,9 +647,10 @@ async fn jdp_push_distribution_end_to_end() {
 /// extranonce this JDC fixture actually submits.
 const EXTRANONCE_LEN: usize = 8;
 
-/// The BIP-34 height push before the extranonce slot; the mining side
-/// compares against exactly these via the bridge projection.
-const SCRIPT_SIG_HEAD: [u8; 3] = [0x03, 0xC8, 0x00];
+/// The scriptSig before the extranonce slot: the BIP-34 height push, then
+/// the opcode pushing the slot, the shape the mining side requires of a
+/// custom job. It compares against exactly these via the bridge projection.
+const SCRIPT_SIG_HEAD: [u8; 4] = [0x02, 0xC8, 0x00, EXTRANONCE_LEN as u8];
 
 /// A real coinbase header up to the extranonce slot. It has to parse:
 /// declare-time validation rebuilds the transaction from it and takes the

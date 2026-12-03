@@ -683,8 +683,9 @@ mod tests {
         Token([byte; 16])
     }
 
-    /// Scripts the fixture declaration commits to.
-    const SCRIPT_SIG_PREFIX: [u8; 3] = [0x03, 0xC8, 0x00]; // BIP-34 height push
+    /// The scriptSig head the fixture declaration commits to: the BIP-34
+    /// height push, then the opcode pushing the extranonce slot.
+    const SCRIPT_SIG_PREFIX: [u8; 4] = [0x02, 0xC8, 0x00, SLOT as u8];
     const SLOT: usize = 12;
 
     /// A coinbase that rebuilds, so the projection is `Some`.
