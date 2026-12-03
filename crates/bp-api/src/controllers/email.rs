@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::email_hooks::{BindingChangeContext, VerificationContext};
 use crate::error::ApiError;
-use crate::middleware::{rate_limit, require_address_token};
+use crate::middleware::address_auth::revoked_since;
+use crate::middleware::{rate_limit, require_address_token, AddressAuth};
 use crate::state::SharedState;
 
 const VERIFICATION_TTL_HOURS: i64 = 24;
@@ -37,7 +38,8 @@ pub(crate) fn routes() -> Router<SharedState> {
 // ─── POST /api/email/register ────────────────────────────────────
 
 /// Request: `{address, email}`, behind the address-token check on `address`.
-/// Response: `{ok, verificationSent}`.
+/// Response: `{ok, verificationSent}`. A verified email stays bound until the
+/// new one is verified.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegisterBody {
@@ -59,7 +61,7 @@ async fn register(
 ) -> Result<Json<RegisterResponse>, ApiError> {
     // A verified binding proves the address for Team creation, invitations
     // and join requests, so only the address's holder may bind an email.
-    require_address_token(&state, &headers, &body.address).await?;
+    let token_issued_at = require_address_token(&state, &headers, &body.address).await?;
     // Canonicalise (lowercase bech32, preserve Base58) so the binding is keyed
     // identically to what every verification gate looks up — otherwise a
     // mixed-case Base58 / upper-case bech32 email binding would never match.
@@ -82,21 +84,27 @@ async fn register(
         ));
     };
 
-    // FCFS-lock — same address with a verified DIFFERENT email refuses
-    // + notifies the bound email.
+    // The bound email receives the address's login links, so its holder hears
+    // of every attempt to replace it. Without the token check anyone could
+    // replace it, so there it stays.
     if let Some(existing) = bp_db::find_address_email(&state.pool, &address).await? {
         if existing.verified_at.is_some() && !existing.email.eq_ignore_ascii_case(&email) {
-            // Fire-and-forget the notification. Failure must NOT change
-            // the refusal outcome.
+            let refused = match &state.address_auth {
+                AddressAuth::Off(_) => true,
+                AddressAuth::Required(_) => false,
+            };
             state
                 .email_verification_hooks
                 .send_binding_change_attempt(BindingChangeContext {
                     to_email: existing.email.clone(),
                     address: address.as_str().to_string(),
                     attempted_email_masked: mask_email(&email),
+                    refused,
                 })
                 .await;
-            return Err(email_error("already-bound", StatusCode::CONFLICT));
+            if refused {
+                return Err(email_error("already-bound", StatusCode::CONFLICT));
+            }
         }
     }
 
@@ -107,8 +115,15 @@ async fn register(
     let token = generate_token();
     let now = bp_common::now_ms();
     let expires_at = now + VERIFICATION_TTL_HOURS * 60 * 60 * 1000;
-    bp_db::insert_email_verification(&state.pool, &token, &address, &email, now, expires_at)
-        .await?;
+    bp_db::insert_email_verification(
+        &state.pool,
+        &token,
+        &address,
+        &email,
+        token_issued_at.unwrap_or(now),
+        expires_at,
+    )
+    .await?;
     let verify_url = bp_common::pool_ui_link(base_url, &format!("email/verify/{token}"));
     state
         .email_verification_hooks
@@ -148,13 +163,25 @@ async fn verify(
         bp_db::delete_email_verification_by_token(&state.pool, &token).await?;
         return Err(email_error("expired", StatusCode::GONE));
     }
-    // Defense-in-depth FCFS-lock: refuse to overwrite a verified
-    // binding with a different email even if a stale token squeaked
-    // through.
-    if let Some(existing) = bp_db::find_address_email(&state.pool, &pending.address).await? {
-        if existing.verified_at.is_some() && !existing.email.eq_ignore_ascii_case(&pending.email) {
-            bp_db::delete_email_verification_by_token(&state.pool, &token).await?;
-            return Err(email_error("already-bound", StatusCode::CONFLICT));
+    match &state.address_auth {
+        // A link requested before another email was verified must not
+        // overwrite that one.
+        AddressAuth::Off(_) => {
+            let bound = bp_db::find_address_email(&state.pool, &pending.address).await?;
+            if bound.is_some_and(|b| {
+                b.verified_at.is_some() && !b.email.eq_ignore_ascii_case(&pending.email)
+            }) {
+                bp_db::delete_email_verification_by_token(&state.pool, &token).await?;
+                return Err(email_error("already-bound", StatusCode::CONFLICT));
+            }
+        }
+        // A changed password must also stop an email a stolen session asked
+        // for.
+        AddressAuth::Required(_) => {
+            if revoked_since(&state, pending.address.as_str(), pending.authorized_at).await? {
+                bp_db::delete_email_verification_by_token(&state.pool, &token).await?;
+                return Err(email_error("expired", StatusCode::GONE));
+            }
         }
     }
     let saved =

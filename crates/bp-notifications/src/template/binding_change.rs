@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! K1-lock attempted-takeover notice — sent by the API's email
-//! controller when an existing address↔email binding refuses a
-//! re-registration.
+//! Notice to an address's verified email that someone registered a different
+//! one for the address, sent by the API's email controller.
 
 use super::content::EmailContent;
 use super::helpers::{
@@ -14,25 +13,50 @@ use super::helpers::{
 /// email; the attempted email is shown pre-masked.
 #[derive(Debug, Clone)]
 pub struct BindingChangeContext {
-    /// Mining address whose binding someone tried to overwrite.
+    /// Mining address whose email someone asked to replace.
     pub address: String,
     /// Pre-masked form of the email someone just tried to bind
     /// (caller is responsible for the masking, e.g. `a***@example.com`).
     pub attempted_email_masked: String,
+    /// The binding stays; otherwise the new email replaces it once verified.
+    pub refused: bool,
 }
 
-const SUBJECT: &str = "Attempted email-binding change on your mining address \u{2014} Blitz Pool";
+struct Wording {
+    title: &'static str,
+    intro: &'static str,
+    outcome: &'static str,
+    advice: &'static str,
+}
 
-/// Render the binding-change-attempt email (subject + HTML + text).
+const REFUSED: Wording = Wording {
+    title: "Attempted email change",
+    intro: "Someone just tried to register a different email for your mining address:",
+    outcome: "The attempt was refused. Your email stays bound to the address.",
+    advice: "No action is required.",
+};
+
+const REQUESTED: Wording = Wording {
+    title: "Email change requested",
+    intro: "Someone logged in to your mining address asked to replace this email:",
+    outcome: "The new email takes over once it is confirmed. Login links for the address then go there.",
+    advice: "If this was you, no action is required. If not, log in to your address and register your own email again in Settings, which cancels a request that is still open. Confirm it, then change your password.",
+};
+
+/// Render the notice (subject + HTML + text).
 pub fn render_binding_change(ctx: &BindingChangeContext) -> EmailContent {
+    let wording = if ctx.refused { &REFUSED } else { &REQUESTED };
     EmailContent {
-        subject: SUBJECT.to_string(),
-        html: render_html(ctx),
-        text: render_text(ctx),
+        subject: format!(
+            "{} on your mining address \u{2014} Blitz Pool",
+            wording.title
+        ),
+        html: render_html(ctx, wording),
+        text: render_text(ctx, wording),
     }
 }
 
-fn render_html(ctx: &BindingChangeContext) -> String {
+fn render_html(ctx: &BindingChangeContext, wording: &Wording) -> String {
     let body = format!(
         "\n\
 <table role=\"presentation\" cellspacing=\"0\" cellpadding=\"0\" border=\"0\" style=\"margin:0 0 20px;\">\n  \
@@ -40,49 +64,53 @@ fn render_html(ctx: &BindingChangeContext) -> String {
 NOTICE\n  \
 </td></tr>\n\
 </table>\n\
-<h1 style=\"margin:0 0 16px;font-size:22px;font-weight:600;color:{text};\">Attempted email-binding change</h1>\n\
+<h1 style=\"margin:0 0 16px;font-size:22px;font-weight:600;color:{text};\">{title}</h1>\n\
 <p style=\"margin:0 0 16px;font-size:14px;line-height:1.6;color:{text};\">\n  \
-Someone just tried to register a different email against your mining address:\n\
+{intro}\n\
 </p>\n\
 <p style=\"margin:0 0 24px;padding:12px 16px;background:{bg};border-radius:6px;font-family:'Roboto Mono',monospace;font-size:13px;color:{primary};word-break:break-all;\">\n  \
 {address}\n\
 </p>\n\
-<p style=\"margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:{muted};\">Attempted new email</p>\n\
+<p style=\"margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:{muted};\">New email</p>\n\
 <p style=\"margin:0 0 24px;font-family:'Roboto Mono',monospace;font-size:14px;color:{text};\">\n  \
 {attempted}\n\
 </p>\n\
 <p style=\"margin:0 0 16px;font-size:14px;line-height:1.6;color:{text};\">\n  \
-The attempt was <strong style=\"color:{primary};\">refused</strong>. Your existing binding is still active and team join decisions continue to come to this email address.\n\
+{outcome}\n\
 </p>\n\
 <p style=\"margin:0 0 16px;font-size:14px;line-height:1.6;color:{text};\">\n  \
-No action is required if this was you (e.g. you typed your address by mistake on a friend's device). If you don't recognise this, your address may be on a public block-finder list \u{2014} there is no exposure beyond this notification.\n\
+{advice}\n\
 </p>\n\
 <p style=\"margin:0;font-size:12px;color:{muted};\">\n  \
-This is an automated security notification. You will not receive a separate email per attempt \u{2014} only the first within a short window.\n\
+This is an automated security notification.\n\
 </p>\n",
         text = COLOR_TEXT,
         primary_text = COLOR_PRIMARY_TEXT,
         bg = COLOR_BG,
         primary = COLOR_PRIMARY,
         muted = COLOR_MUTED,
+        title = wording.title,
+        intro = wording.intro,
+        outcome = wording.outcome,
+        advice = wording.advice,
         address = escape_html(&ctx.address),
         attempted = escape_html(&ctx.attempted_email_masked),
     );
-    shell_html("Attempted email-binding change", &body)
+    shell_html(wording.title, &body)
 }
 
-fn render_text(ctx: &BindingChangeContext) -> String {
+fn render_text(ctx: &BindingChangeContext, wording: &Wording) -> String {
     [
-        "Attempted email-binding change on Blitz Pool",
+        wording.title,
         "",
-        "Someone tried to register a different email against your mining address:",
+        wording.intro,
         &format!("  {}", ctx.address),
         "",
-        &format!("Attempted new email: {}", ctx.attempted_email_masked),
+        &format!("New email: {}", ctx.attempted_email_masked),
         "",
-        "The attempt was REFUSED. Your existing binding is still active and team join decisions continue to come to this email address.",
+        wording.outcome,
         "",
-        "No action is required. If you don't recognise this, your address is likely on a public block-finder list — there is no exposure beyond this notification.",
+        wording.advice,
     ]
     .join("\n")
 }
@@ -91,57 +119,31 @@ fn render_text(ctx: &BindingChangeContext) -> String {
 mod tests {
     use super::*;
 
-    fn ctx() -> BindingChangeContext {
+    fn ctx(refused: bool) -> BindingChangeContext {
         BindingChangeContext {
             address: "bc1qexistingowner".to_string(),
             attempted_email_masked: "a***@example.com".to_string(),
+            refused,
         }
     }
 
     #[test]
-    fn subject_is_static() {
-        assert_eq!(
-            render_binding_change(&ctx()).subject,
-            "Attempted email-binding change on your mining address \u{2014} Blitz Pool"
-        );
-    }
-
-    #[test]
-    fn html_has_notice_badge_address_and_masked_email() {
-        let c = render_binding_change(&ctx());
-        assert!(c.html.contains("NOTICE"));
-        assert!(c.html.contains("background:#FFB74D"));
-        assert!(c.html.contains("Attempted email-binding change</h1>"));
-        assert!(c.html.contains("bc1qexistingowner"));
-        assert!(c.html.contains("a***@example.com"));
-        assert!(c
-            .html
-            .contains("<strong style=\"color:#9FA8DA;\">refused</strong>"));
-    }
-
-    #[test]
-    fn html_explains_no_separate_email_per_attempt() {
-        let c = render_binding_change(&ctx());
-        assert!(c.html.contains("only the first within a short window"));
-    }
-
-    #[test]
-    fn text_layout_includes_masked_email() {
-        let c = render_binding_change(&ctx());
-        assert!(c
-            .text
-            .starts_with("Attempted email-binding change on Blitz Pool\n"));
-        assert!(c.text.contains("  bc1qexistingowner"));
-        assert!(c.text.contains("Attempted new email: a***@example.com"));
-        assert!(c.text.contains("REFUSED"));
-        assert!(c
-            .text
-            .ends_with("there is no exposure beyond this notification."));
+    fn the_notice_names_the_address_the_new_email_and_the_outcome() {
+        for (refused, wording) in [(true, &REFUSED), (false, &REQUESTED)] {
+            let c = render_binding_change(&ctx(refused));
+            assert!(c.subject.starts_with(wording.title));
+            for part in [&c.html, &c.text] {
+                assert!(part.contains("bc1qexistingowner"));
+                assert!(part.contains("a***@example.com"));
+                assert!(part.contains(wording.outcome));
+                assert!(part.contains(wording.advice));
+            }
+        }
     }
 
     #[test]
     fn html_escapes_address_and_masked_email() {
-        let mut c_ctx = ctx();
+        let mut c_ctx = ctx(true);
         c_ctx.address = "<bad>".to_string();
         c_ctx.attempted_email_masked = "x\"y&z".to_string();
         let c = render_binding_change(&c_ctx);

@@ -48,8 +48,10 @@ pub struct EmailVerificationRow {
     pub token: String,
     pub address: AddressId,
     pub email: String,
+    /// Issue time of the address token that requested the link, which a
+    /// revocation is compared to; the request's own time without a token.
     #[sqlx(rename = "createdAt")]
-    pub created_at: i64,
+    pub authorized_at: i64,
     #[sqlx(rename = "expiresAt")]
     pub expires_at: i64,
 }
@@ -64,7 +66,7 @@ pub async fn find_email_verification(
             token AS "token!",
             address AS "address!: AddressId",
             email AS "email!",
-            "createdAt" AS "created_at!",
+            "createdAt" AS "authorized_at!",
             "expiresAt" AS "expires_at!"
            FROM pplns_email_verification WHERE token = $1 LIMIT 1"#,
         token
@@ -118,7 +120,7 @@ pub async fn insert_email_verification(
     token: &str,
     address: &AddressId,
     email: &str,
-    created_at_ms: i64,
+    authorized_at_ms: i64,
     expires_at_ms: i64,
 ) -> Result<EmailVerificationRow, DbError> {
     sqlx::query_as!(
@@ -130,12 +132,12 @@ pub async fn insert_email_verification(
             token AS "token!",
             address AS "address!: AddressId",
             email AS "email!",
-            "createdAt" AS "created_at!",
+            "createdAt" AS "authorized_at!",
             "expiresAt" AS "expires_at!""#,
         token,
         address.as_str(),
         email,
-        created_at_ms,
+        authorized_at_ms,
         expires_at_ms,
     )
     .fetch_one(pool)

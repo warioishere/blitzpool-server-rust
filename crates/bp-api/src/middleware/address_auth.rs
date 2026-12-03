@@ -207,22 +207,32 @@ pub fn issue_address_token(state: &AppState, address: &str) -> Option<String> {
 }
 
 /// When the check is on: [`authorize`], then the token must not predate its
-/// address key's revocation. An unreadable revocation list refuses.
+/// address key's revocation. An unreadable revocation list refuses. Answers
+/// the token's issue time, `None` while the check is off.
 pub async fn require_address_token(
     state: &AppState,
     headers: &HeaderMap,
     address: &str,
-) -> Result<(), ApiError> {
+) -> Result<Option<i64>, ApiError> {
     let AddressAuth::Required(secret) = &state.address_auth else {
-        return Ok(());
+        return Ok(None);
     };
     let issued_at = authorize(secret, headers, address, bp_common::now_ms())?;
+    if revoked_since(state, address, issued_at).await? {
+        return Err(ApiError::LoginRequired);
+    }
+    Ok(Some(issued_at))
+}
+
+/// Whether the tokens of `address` issued at `issued_at_ms` are revoked.
+pub async fn revoked_since(
+    state: &AppState,
+    address: &str,
+    issued_at_ms: i64,
+) -> Result<bool, ApiError> {
     let revoked_before =
         bp_db::find_token_revoked_before(&state.pool, &address_key(address)).await?;
-    match revoked_before {
-        Some(revoked_before) if issued_at < revoked_before => Err(ApiError::LoginRequired),
-        _ => Ok(()),
-    }
+    Ok(revoked_before.is_some_and(|before| issued_at_ms < before))
 }
 
 /// [`require_address_token`] against the `{address}` path parameter.

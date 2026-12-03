@@ -5,6 +5,7 @@
 //! A pool proof of an address turns into its address token: a verified email
 //! gets a link carrying the address and the token, a verified signature gets the token in the
 //! answer. Neither hands one out while the address-token check is off.
+//! Because the email opens the address, replacing it needs the token too.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,12 +31,18 @@ const BASE_URL: &str = "https://pool.example";
 #[derive(Default)]
 struct CapturingHooks {
     access: Mutex<Vec<AddressAccessContext>>,
+    verification: Mutex<Vec<VerificationContext>>,
+    binding_change: Mutex<Vec<BindingChangeContext>>,
 }
 
 #[async_trait]
 impl EmailVerificationHooks for CapturingHooks {
-    async fn send_verification(&self, _ctx: VerificationContext) {}
-    async fn send_binding_change_attempt(&self, _ctx: BindingChangeContext) {}
+    async fn send_verification(&self, ctx: VerificationContext) {
+        self.verification.lock().unwrap().push(ctx);
+    }
+    async fn send_binding_change_attempt(&self, ctx: BindingChangeContext) {
+        self.binding_change.lock().unwrap().push(ctx);
+    }
     async fn send_address_access(&self, ctx: AddressAccessContext) {
         self.access.lock().unwrap().push(ctx);
     }
@@ -60,9 +67,16 @@ async fn post(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value)
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let req = Request::post(uri)
         .header("x-forwarded-for", format!("192.0.2.{}", n % 250))
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
+        .header("content-type", "application/json");
+    send(app, req, body.to_string()).await
+}
+
+async fn send(
+    app: &axum::Router,
+    req: axum::http::request::Builder,
+    body: String,
+) -> (StatusCode, Value) {
+    let req = req.body(axum::body::Body::from(body)).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
@@ -300,4 +314,133 @@ async fn a_challenge_is_redeemed_once_and_only_for_its_purpose() {
         .bind(&address)
         .execute(&pool)
         .await;
+}
+
+const OLD_EMAIL: &str = "old@example.com";
+const NEW_EMAIL: &str = "new@example.com";
+
+/// Registers [`NEW_EMAIL`] for `address`, with its token from a minute ago.
+async fn register_new_email(app: &axum::Router, address: &str) -> (StatusCode, Value) {
+    let now = bp_common::now_ms();
+    let token = secret().issue(address, now - 60_000, now + 60_000);
+    let req = Request::post("/api/email/register")
+        .header("x-forwarded-for", format!("198.51.100.{}", address.len()))
+        .header("content-type", "application/json")
+        .header(AUTHORIZATION, format!("Bearer {token}"));
+    let body = json!({ "address": address, "email": NEW_EMAIL });
+    send(app, req, body.to_string()).await
+}
+
+/// Opens the link of the last verification mail.
+async fn open_last_link(app: &axum::Router, hooks: &CapturingHooks) -> (StatusCode, Value) {
+    let url = hooks
+        .verification
+        .lock()
+        .unwrap()
+        .last()
+        .expect("a verification mail")
+        .verify_url
+        .clone();
+    let token = url.rsplit('/').next().unwrap();
+    let req = Request::get(format!("/api/email/verify/{token}"));
+    send(app, req, String::new()).await
+}
+
+async fn bound_email(pool: &PgPool, address: &str) -> String {
+    let address = bp_common::AddressId::new(address).unwrap();
+    bp_db::find_address_email(pool, &address)
+        .await
+        .unwrap()
+        .expect("a binding")
+        .email
+}
+
+#[tokio::test]
+async fn a_verified_email_is_replaced_once_the_new_one_is_verified() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = address(0x36, "p2wpkh");
+    bp_test_support::seed_verified_email(&pool, &address, OLD_EMAIL).await;
+    let hooks = Arc::new(CapturingHooks::default());
+    let app = app(pool.clone(), AddressAuth::Required(secret()), hooks.clone());
+
+    let (status, body) = register_new_email(&app, &address).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    {
+        let notices = hooks.binding_change.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].to_email, OLD_EMAIL);
+        assert!(!notices[0].refused);
+    }
+    assert_eq!(bound_email(&pool, &address).await, OLD_EMAIL);
+
+    let (status, body) = open_last_link(&app, &hooks).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(bound_email(&pool, &address).await, NEW_EMAIL);
+
+    bp_test_support::delete_email_binding(&pool, &address).await;
+}
+
+#[tokio::test]
+async fn a_revocation_voids_the_link_its_revoked_token_requested() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = address(0x37, "p2wpkh");
+    let forget_revocation = || async {
+        sqlx::query(r#"DELETE FROM address_token_revocation WHERE "addressKey" = $1"#)
+            .bind(&address)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    forget_revocation().await;
+    bp_test_support::seed_verified_email(&pool, &address, OLD_EMAIL).await;
+    let hooks = Arc::new(CapturingHooks::default());
+    let app = app(pool.clone(), AddressAuth::Required(secret()), hooks.clone());
+
+    let (status, body) = register_new_email(&app, &address).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Older than the link, newer than the token: a notice that arrives late.
+    let now = bp_common::now_ms();
+    bp_db::raise_token_revoked_before(&pool, &address, now - 30_000, now)
+        .await
+        .unwrap();
+
+    let (status, body) = open_last_link(&app, &hooks).await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(body["code"], "expired");
+    assert_eq!(bound_email(&pool, &address).await, OLD_EMAIL);
+
+    forget_revocation().await;
+    bp_test_support::delete_email_binding(&pool, &address).await;
+}
+
+#[tokio::test]
+async fn with_the_check_off_a_verified_email_stays() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = address(0x38, "p2wpkh");
+    bp_test_support::seed_verified_email(&pool, &address, OLD_EMAIL).await;
+    let hooks = Arc::new(CapturingHooks::default());
+    let app = app(pool.clone(), AddressAuth::Off(None), hooks.clone());
+
+    let (status, body) = register_new_email(&app, &address).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "already-bound");
+    assert!(hooks.binding_change.lock().unwrap()[0].refused);
+    assert!(hooks.verification.lock().unwrap().is_empty());
+
+    // Nor does a link requested while nothing was bound overwrite it.
+    bp_test_support::delete_email_binding(&pool, &address).await;
+    let (status, body) = register_new_email(&app, &address).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    bp_test_support::seed_verified_email(&pool, &address, OLD_EMAIL).await;
+    let (status, body) = open_last_link(&app, &hooks).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(bound_email(&pool, &address).await, OLD_EMAIL);
+
+    bp_test_support::delete_email_binding(&pool, &address).await;
 }

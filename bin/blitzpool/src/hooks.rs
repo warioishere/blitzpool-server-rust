@@ -203,6 +203,7 @@ impl EmailVerificationHooks for SmtpEmailVerificationHooks {
         let tpl_ctx = TplBindingChangeContext {
             address: ctx.address.clone(),
             attempted_email_masked: ctx.attempted_email_masked.clone(),
+            refused: ctx.refused,
         };
         let content = render_binding_change(&tpl_ctx);
         if let Err(err) = smtp.send_email(&ctx.to_email, &content).await {

@@ -15,8 +15,8 @@ pub trait EmailVerificationHooks: Send + Sync {
     /// the user clicks to confirm the binding.
     async fn send_verification(&self, ctx: VerificationContext);
 
-    /// Sent when someone tries to re-register a different email for
-    /// an address that already has a verified binding (FCFS lock).
+    /// Sent when someone registers a different email for an address that
+    /// already has a verified binding.
     /// Goes to the EXISTING bound email so the rightful
     /// owner is warned about the attempt.
     async fn send_binding_change_attempt(&self, ctx: BindingChangeContext);
@@ -41,6 +41,8 @@ pub struct BindingChangeContext {
     pub to_email: String,
     pub address: String,
     pub attempted_email_masked: String,
+    /// The binding stays; otherwise the new email replaces it once verified.
+    pub refused: bool,
 }
 
 #[derive(Debug, Clone)]
