@@ -113,9 +113,10 @@ pub fn age_entries<K, E, FCreation, FRetired>(
 
 // ── SeenShares ───────────────────────────────────────────────────────
 
-/// Most header hashes [`SeenShares`] keeps per chain tip. Even at a vardiff
-/// target of 60 shares/min that is over a day on one tip, so only a channel
-/// whose difficulty the vardiff cannot raise gets here.
+/// Header hashes per chain tip at which [`SeenShares`] counts as full and
+/// takes only block candidates. Even at a vardiff target of 60 shares/min
+/// that is over a day on one tip, so only a channel whose difficulty the
+/// vardiff cannot raise gets here.
 pub const MAX_SEEN_SHARES_PER_TIP: usize = 100_000;
 
 /// Why [`SeenShares::check`] refused a share.
@@ -124,7 +125,8 @@ pub enum SeenShareRefusal {
     /// This header hash was already accepted.
     Duplicate,
     /// The tip holds [`MAX_SEEN_SHARES_PER_TIP`] hashes. Evicting one would
-    /// let its share be credited again, so nothing more is accepted.
+    /// let its share be credited again, so no further share is accepted
+    /// unless it is a block candidate.
     Full,
 }
 
@@ -138,7 +140,7 @@ impl std::fmt::Display for SeenShareRefusal {
             Self::Full => write!(
                 f,
                 "this tip's duplicate guard is full ({MAX_SEEN_SHARES_PER_TIP} accepted shares), \
-                 so no further share on it can be checked; refused as duplicate-share"
+                 so only a block candidate is still accepted on it; refused as duplicate-share"
             ),
         }
     }
@@ -176,14 +178,23 @@ impl SeenShares {
     /// Whether a share hashing to `hash` on a job built on `prev_hash` may be
     /// credited. Runs before the target check, so an exact resubmission is
     /// reported as a duplicate whatever the difficulty is by then.
-    pub fn check(&self, prev_hash: &[u8; 32], hash: &[u8; 32]) -> Result<(), SeenShareRefusal> {
+    ///
+    /// `is_block_candidate`: the hash meets the job's network target. Such a
+    /// share passes a full tip, because refusing it would discard a block; it
+    /// is recorded past the cap, and each one costs a block's worth of work.
+    pub fn check(
+        &self,
+        prev_hash: &[u8; 32],
+        hash: &[u8; 32],
+        is_block_candidate: bool,
+    ) -> Result<(), SeenShareRefusal> {
         let Some(tip) = self.tips.iter().find(|t| t.prev_hash == *prev_hash) else {
             return Ok(());
         };
         if tip.hashes.contains(hash) {
             return Err(SeenShareRefusal::Duplicate);
         }
-        if tip.hashes.len() >= MAX_SEEN_SHARES_PER_TIP {
+        if tip.hashes.len() >= MAX_SEEN_SHARES_PER_TIP && !is_block_candidate {
             return Err(SeenShareRefusal::Full);
         }
         Ok(())
@@ -239,8 +250,8 @@ mod tests {
         assert_eq!(SeenShareRefusal::Duplicate.to_string(), "duplicate-share");
         assert_eq!(
             SeenShareRefusal::Full.to_string(),
-            "this tip's duplicate guard is full (100000 accepted shares), so no further share \
-             on it can be checked; refused as duplicate-share"
+            "this tip's duplicate guard is full (100000 accepted shares), so only a block \
+             candidate is still accepted on it; refused as duplicate-share"
         );
     }
 
@@ -389,7 +400,16 @@ mod tests {
     /// `check` then, if it passes, `record`: what a validator does for an
     /// accepted share.
     fn admit(seen: &mut SeenShares, tip: [u8; 32], h: [u8; 32]) -> Result<(), SeenShareRefusal> {
-        seen.check(&tip, &h)?;
+        admit_as(seen, tip, h, false)
+    }
+
+    fn admit_as(
+        seen: &mut SeenShares,
+        tip: [u8; 32],
+        h: [u8; 32],
+        is_block_candidate: bool,
+    ) -> Result<(), SeenShareRefusal> {
+        seen.check(&tip, &h, is_block_candidate)?;
         seen.record(tip, h);
         Ok(())
     }
@@ -486,6 +506,32 @@ mod tests {
             admit(&mut seen, TIP_B, hash(u32::MAX)),
             Ok(()),
             "the cap is per tip"
+        );
+    }
+
+    /// A full tip still takes a block candidate, once.
+    #[test]
+    fn a_full_tip_still_admits_a_block_candidate() {
+        let mut seen = SeenShares::new();
+        for n in 0..MAX_SEEN_SHARES_PER_TIP as u32 {
+            admit(&mut seen, TIP_A, hash(n)).unwrap();
+        }
+        let block = hash(u32::MAX);
+        assert_eq!(
+            admit(&mut seen, TIP_A, block),
+            Err(SeenShareRefusal::Full),
+            "control: the same hash as an ordinary share is refused"
+        );
+        assert_eq!(admit_as(&mut seen, TIP_A, block, true), Ok(()));
+        assert_eq!(
+            admit_as(&mut seen, TIP_A, block, true),
+            Err(SeenShareRefusal::Duplicate),
+            "a block candidate is credited once like any share"
+        );
+        assert_eq!(
+            admit_as(&mut seen, TIP_A, hash(0), true),
+            Err(SeenShareRefusal::Duplicate),
+            "an already accepted hash stays a duplicate"
         );
     }
 }

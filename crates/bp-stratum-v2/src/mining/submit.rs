@@ -32,8 +32,9 @@ pub const ERR_INVALID_JOB_ID: &str = "invalid-job-id";
 /// Job retired past [`bp_jobs_lifecycle::LifecycleConfig::grace_ms`].
 pub const ERR_STALE_SHARE: &str = "stale-share";
 
-/// A header hash already accepted, or a share refused because its tip's
-/// [`SeenShares`] set is full ([`SeenShareRefusal::Full`]). None of these
+/// A header hash already accepted, or a share other than a block candidate
+/// refused because its tip's [`SeenShares`] set is full
+/// ([`SeenShareRefusal::Full`]). None of these
 /// codes is spec-assigned: SV2 Overview/Error Codes lets the list differ
 /// between implementations and a receiver MUST log-no-op on unknown codes.
 pub const ERR_DUPLICATE_SHARE: &str = "duplicate-share";
@@ -278,7 +279,10 @@ fn judge_header(
     );
 
     let pow = calculate_difficulty(&header);
-    if let Err(refusal) = seen_shares.check(pinned.prev_hash, &pow.submission_hash) {
+    let is_block_candidate = meets_network_target(&pow.submission_hash, pinned.n_bits);
+    if let Err(refusal) =
+        seen_shares.check(pinned.prev_hash, &pow.submission_hash, is_block_candidate)
+    {
         return Err(refuse_seen_share(
             refusal,
             submitted.channel_id,
@@ -294,7 +298,6 @@ fn judge_header(
 
     seen_shares.record(*pinned.prev_hash, pow.submission_hash);
 
-    let is_block_candidate = meets_network_target(&pow.submission_hash, pinned.n_bits);
     Ok(JudgedHeader {
         header,
         pow,
@@ -1015,6 +1018,32 @@ mod tests {
                 );
             }
             _ => panic!("expected Accept"),
+        }
+    }
+
+    /// With the tip's duplicate guard full an ordinary share is refused, a
+    /// block candidate is not.
+    #[test]
+    fn a_full_duplicate_guard_still_lets_a_block_candidate_through() {
+        let merkle = [0xDD; 32];
+        for (n_bits, block_candidate) in [(0x1d00_ffff, false), (TRIVIAL_N_BITS, true)] {
+            let mut ch = std_channel();
+            let mut ctx = std_ctx(JobClassification::Active);
+            ctx.n_bits = n_bits;
+            for n in 0..bp_jobs_lifecycle::MAX_SEEN_SHARES_PER_TIP as u32 {
+                let mut hash = [0u8; 32];
+                hash[..4].copy_from_slice(&n.to_le_bytes());
+                hash[31] = 0xFF; // filler: distinct hashes that fill the tip's set
+                ch.seen_shares.record(ctx.prev_hash, hash);
+            }
+            let out = std_validate(&mut ch, &std_submission(), easy_diff(), &merkle, &ctx);
+            match (out, block_candidate) {
+                (ShareValidation::Accepted(a), true) => assert!(a.is_block_candidate),
+                (ShareValidation::Rejected(r), false) => {
+                    assert_eq!(r.reason, RejectReason::DuplicateShare)
+                }
+                (_, _) => panic!("n_bits {n_bits:#x}: wrong verdict"),
+            }
         }
     }
 

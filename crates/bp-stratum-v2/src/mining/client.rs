@@ -5456,7 +5456,7 @@ pub(crate) mod tests {
         );
         let ch = s.channels.get(&cid).unwrap();
         assert_eq!(
-            ch.seen_shares.check(&[0; 32], &[0x11; 32]),
+            ch.seen_shares.check(&[0; 32], &[0x11; 32], false),
             Err(bp_jobs_lifecycle::SeenShareRefusal::Duplicate),
             "the old tip's accepted hash must survive the block change"
         );

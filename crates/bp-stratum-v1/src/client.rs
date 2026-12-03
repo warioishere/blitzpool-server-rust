@@ -1762,7 +1762,7 @@ mod tests {
         );
         assert_ne!(template.prev_hash, OLD_TIP);
         assert_eq!(
-            state.share_cache.seen.check(&OLD_TIP, &[0x11; 32]),
+            state.share_cache.seen.check(&OLD_TIP, &[0x11; 32], false),
             Err(bp_jobs_lifecycle::SeenShareRefusal::Duplicate),
             "the old tip's accepted hash must survive clean_jobs=true"
         );
@@ -1796,7 +1796,7 @@ mod tests {
             0,
         );
         assert_eq!(
-            state.share_cache.seen.check(&tip, &[0x11; 32]),
+            state.share_cache.seen.check(&tip, &[0x11; 32], false),
             Err(bp_jobs_lifecycle::SeenShareRefusal::Duplicate),
             "fee-refresh must NOT clear dedup"
         );

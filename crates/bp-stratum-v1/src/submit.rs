@@ -239,7 +239,13 @@ pub(crate) fn validate_submit(
     let submission_difficulty = scored.submission_difficulty.as_f64();
     let hash = scored.submission_hash;
 
-    if let Err(refusal) = dedup.seen.check(&lookup.template.prev_hash, &hash) {
+    // Against the network target, independent of the credited share diff: a
+    // stale-creditable hit during a reorg can still find a valid alternative tip.
+    let is_block_candidate = meets_network_target(&hash, lookup.template.n_bits);
+    if let Err(refusal) = dedup
+        .seen
+        .check(&lookup.template.prev_hash, &hash, is_block_candidate)
+    {
         tracing::warn!(
             worker = %submit.worker,
             job_id = %submit.job_id,
@@ -280,9 +286,6 @@ pub(crate) fn validate_submit(
 
     dedup.seen.record(lookup.template.prev_hash, hash);
 
-    // Against the network target, independent of the credited share diff: a
-    // stale-creditable hit during a reorg can still find a valid alternative tip.
-    let is_block_candidate = meets_network_target(&hash, lookup.template.n_bits);
     if is_block_candidate {
         tracing::info!(
             worker = %submit.worker,
@@ -835,6 +838,32 @@ mod tests {
         match v {
             ShareValidation::Accepted(a) => assert!(a.is_block_candidate),
             _ => panic!("expected Accepted with is_block_candidate=true"),
+        }
+    }
+
+    /// With the tip's duplicate guard full an ordinary share is refused, a
+    /// block candidate is not.
+    #[test]
+    fn a_full_duplicate_guard_still_lets_a_block_candidate_through() {
+        for (n_bits, block_candidate) in [(IMPOSSIBLE_N_BITS, false), (TRIVIAL_N_BITS, true)] {
+            let (reg, jid) = populated_registry(n_bits);
+            let session = easy_session();
+            let mut cache = SessionShareCache::new();
+            let tip = template_with_n_bits(n_bits).prev_hash;
+            for n in 0..bp_jobs_lifecycle::MAX_SEEN_SHARES_PER_TIP as u32 {
+                let mut hash = [0u8; 32];
+                hash[..4].copy_from_slice(&n.to_le_bytes());
+                hash[31] = 0xFF; // filler: distinct hashes that fill the tip's set
+                cache.seen.record(tip, hash);
+            }
+            let v = validate_submit(&submit(&jid, "deadbeef"), &session, &mut cache, &reg, 1_500);
+            match (v, block_candidate) {
+                (ShareValidation::Accepted(a), true) => assert!(a.is_block_candidate),
+                (ShareValidation::Rejected(r), false) => {
+                    assert_eq!(r.reason, RejectReason::DuplicateShare)
+                }
+                (other, _) => panic!("n_bits {n_bits:#x}: unexpected {other:?}"),
+            }
         }
     }
 
