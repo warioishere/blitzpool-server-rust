@@ -481,6 +481,70 @@ async fn push_status_for_unknown_address_returns_empty_shape() {
     assert!(json["subscriptions"].is_array());
 }
 
+/// Each subscription's entry carries its own network-difficulty switch, under
+/// the `id` the registration answered with.
+#[tokio::test]
+async fn push_status_reports_each_subscriptions_own_switches() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = bp_common::AddressId::new("bc1qpushstatusswitchestest").unwrap();
+    bp_db::delete_push_subscriptions_by_address(&pool, &address)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for endpoint in ["https://push.example/one", "https://push.example/two"] {
+        let row = bp_db::upsert_push_subscription(
+            &pool,
+            &address,
+            endpoint,
+            "android",
+            bp_db::PushType::UnifiedPush,
+        )
+        .await
+        .unwrap();
+        ids.push(row.id);
+    }
+    bp_db::update_push_subscription_preferences(
+        &pool,
+        &address,
+        "https://push.example/two",
+        bp_db::PushPreferenceUpdate {
+            network_diff: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let resp = build_router(minimal_state(pool.clone()))
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/push/status/{}", address.as_str()))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let network_diff = |id: i32| {
+        json["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["networkDiffNotificationsEnabled"].clone())
+    };
+    assert_eq!(network_diff(ids[0]), Some(true.into()), "{json}");
+    assert_eq!(network_diff(ids[1]), Some(false.into()), "{json}");
+
+    bp_db::delete_push_subscriptions_by_address(&pool, &address)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn client_reset_best_difficulty_succeeds() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {

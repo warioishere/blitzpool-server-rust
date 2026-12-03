@@ -291,6 +291,7 @@ struct StatusSubscription {
     best_diff_notifications_enabled: bool,
     device_notifications_enabled: bool,
     block_notifications_enabled: bool,
+    network_diff_notifications_enabled: bool,
     group_admin_notifications_enabled: bool,
 }
 
@@ -323,6 +324,7 @@ async fn status(
             best_diff_notifications_enabled: s.best_diff_notifications_enabled,
             device_notifications_enabled: s.device_notifications_enabled,
             block_notifications_enabled: s.block_notifications_enabled,
+            network_diff_notifications_enabled: s.network_diff_notifications_enabled,
             group_admin_notifications_enabled: s.group_admin_notifications_enabled,
         })
         .collect::<Vec<_>>();
