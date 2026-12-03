@@ -142,8 +142,8 @@ impl ChannelState {
     }
 
     /// Total bytes the miner sees as the "coinbase extranonce slot"
-    /// (`prefix + miner-rollable`). Always 12 by design; the constant is
-    /// set by [`bp_mining_job::EXTRANONCE_SLOT_LEN`].
+    /// (`prefix + miner-rollable`): [`bp_mining_job::EXTRANONCE_SLOT_LEN`] on
+    /// a Standard channel, 4 plus the granted rollable size on an Extended one.
     pub fn full_extranonce_size(&self) -> usize {
         self.extranonce_prefix.len() + self.extranonce_size as usize
     }

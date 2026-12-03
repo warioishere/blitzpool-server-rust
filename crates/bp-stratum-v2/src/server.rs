@@ -2838,7 +2838,8 @@ mod tests {
             min_ntime: 0x6500_0001,
             n_bits: 0x1d00_ffff,
             coinbase_tx_version: 2,
-            coinbase_prefix: vec![0x02, 0xC8, 0x00],
+            // Height 200, then the push of the channel's 12 extranonce bytes.
+            coinbase_prefix: vec![0x02, 0xC8, 0x00, 0x0C],
             coinbase_tx_input_n_sequence: 0xFFFF_FFFF,
             coinbase_tx_outputs: conformant.clone(),
             coinbase_tx_locktime: 0,
@@ -3157,7 +3158,7 @@ mod tests {
             .get(&cid)
             .expect("channel opened")
             .full_extranonce_size();
-        let script_sig_prefix = vec![0x02, 0xC8, 0x00];
+        let script_sig_prefix = vec![0x02, 0xC8, 0x00, slot as u8];
         let mut coinbase_tx_prefix = Vec::new();
         coinbase_tx_prefix.extend_from_slice(&2u32.to_le_bytes());
         coinbase_tx_prefix.push(0x01);

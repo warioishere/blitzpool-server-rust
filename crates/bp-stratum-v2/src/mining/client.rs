@@ -126,7 +126,9 @@ pub const ERR_INVALID_JOB_ID: &str = "invalid-job-id";
 /// `invalid-job-param-value-coinbase_prefix` — the scriptSig breaks a
 /// consensus rule, so no block mined on the job could be valid: with the
 /// channel's extranonce it is longer than 100 bytes (`bad-cb-length`), or it
-/// does not open with the block height (BIP-34, `bad-cb-height`).
+/// does not open with the block height (BIP-34, `bad-cb-height`). Or it does
+/// not end with the push of the channel's extranonce, which lets one scriptSig
+/// be cut for two channels.
 pub const ERR_INVALID_JOB_PARAM_COINBASE_PREFIX: &str = "invalid-job-param-value-coinbase_prefix";
 
 /// `invalid-job-param-value-token-mismatch` — the `mining_job_token` was
@@ -1897,6 +1899,22 @@ pub struct SetCustomMiningJobInput {
     pub distribution_id: Option<u64>,
 }
 
+/// Whether `coinbase_prefix` is complete script operations followed by the
+/// opcode pushing `full_extranonce_size` bytes, so the extranonce is the last
+/// push of the scriptSig. Accepted shares are remembered per channel: without
+/// this shape one scriptSig could be cut at two places for two channels with
+/// different extranonce sizes, and the same header be credited on both. A full
+/// extranonce is at most 20 bytes ([`MAX_EXTENDED_ROLLABLE`]), a direct push.
+fn ends_with_extranonce_push(coinbase_prefix: &[u8], full_extranonce_size: usize) -> bool {
+    let Some((push, operations)) = coinbase_prefix.split_last() else {
+        return false;
+    };
+    usize::from(*push) == full_extranonce_size
+        && bitcoin::Script::from_bytes(operations)
+            .instructions()
+            .all(|operation| operation.is_ok())
+}
+
 /// Handle `SetCustomMiningJob`, with the token context the IO layer resolved
 /// (`bridge_job`, `allocation`, `distribution`) and the median time past of the
 /// block the job builds on (`None` while the pool does not know it yet). What AUTHORISES the token
@@ -2030,6 +2048,16 @@ pub fn handle_set_custom_mining_job<C: Clock>(
             channel_id = input.channel_id,
             script_sig_len,
             "sv2: custom job's coinbase scriptSig exceeds the consensus maximum — rejecting"
+        );
+        return reject(ERR_INVALID_JOB_PARAM_COINBASE_PREFIX);
+    }
+
+    if !ends_with_extranonce_push(&input.coinbase_prefix, full_extranonce_size) {
+        tracing::warn!(
+            channel_id = input.channel_id,
+            full_extranonce_size,
+            "sv2: custom job's coinbase scriptSig does not end with the push of the \
+             channel's extranonce — rejecting"
         );
         return reject(ERR_INVALID_JOB_PARAM_COINBASE_PREFIX);
     }
@@ -5590,8 +5618,9 @@ pub(crate) mod tests {
     use crate::tokens::Token;
 
     /// The scriptSig prefix every fixture below declares and mines: the BIP-34
-    /// push of height 200, as the session template's prefix encodes it.
-    const FIXTURE_SCRIPT_SIG_PREFIX: [u8; 3] = [0x02, 0xC8, 0x00];
+    /// push of height 200, as the session template's prefix encodes it, then
+    /// the opcode pushing the [`FIXTURE_DECLARED_SLOT`] extranonce bytes.
+    const FIXTURE_SCRIPT_SIG_PREFIX: [u8; 4] = [0x02, 0xC8, 0x00, FIXTURE_DECLARED_SLOT as u8];
     /// Extranonce slot the declaration reserves. MUST equal the test channel's
     /// `full_extranonce_size()`, which the binding compares it to.
     const FIXTURE_DECLARED_SLOT: usize = 12;
@@ -5867,11 +5896,11 @@ pub(crate) mod tests {
         assert!(ext.coinbase_prefix[5..37].iter().all(|b| *b == 0));
         // bytes 37..41: 0xFFFFFFFF (prev_vout LE)
         assert_eq!(&ext.coinbase_prefix[37..41], &[0xFF, 0xFF, 0xFF, 0xFF]);
-        // byte 41: scriptSig_len = msg.coinbase_prefix.len(3) + full_extranonce(12) = 15 = 0x0F
-        assert_eq!(ext.coinbase_prefix[41], 0x0F);
-        // bytes 42..45: the JDC-supplied coinbase_prefix bytes
-        assert_eq!(&ext.coinbase_prefix[42..45], &FIXTURE_SCRIPT_SIG_PREFIX);
-        assert_eq!(ext.coinbase_prefix.len(), 45);
+        // byte 41: scriptSig_len = msg.coinbase_prefix.len(4) + full_extranonce(12) = 16 = 0x10
+        assert_eq!(ext.coinbase_prefix[41], 0x10);
+        // bytes 42..46: the JDC-supplied coinbase_prefix bytes
+        assert_eq!(&ext.coinbase_prefix[42..46], &FIXTURE_SCRIPT_SIG_PREFIX);
+        assert_eq!(ext.coinbase_prefix.len(), 46);
         // Suffix: [sequence:4][outputs:1][locktime:4] = 9 bytes.
         assert_eq!(ext.coinbase_suffix.len(), 9);
         assert_eq!(&ext.coinbase_suffix[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
@@ -6220,7 +6249,9 @@ pub(crate) mod tests {
             let slot = s.channels.get(&cid).unwrap().full_extranonce_size();
             let mut input = coinbase_only_job(cid, Token([0x77u8; 16]), &outputs);
             let len = crate::jdp::dynamic_outputs::MAX_COINBASE_SCRIPT_SIG_LEN - slot + extra;
+            // OP_0 filler, then the extranonce push the prefix must end with.
             input.coinbase_prefix.resize(len, 0x00);
+            *input.coinbase_prefix.last_mut().unwrap() = slot as u8;
             let out = handle_set_custom_mining_job(
                 &mut s,
                 &input,
@@ -6881,6 +6912,72 @@ pub(crate) mod tests {
         assert!(
             s.channels.get(&cid).unwrap().extended_jobs.is_empty(),
             "a refused job must not register"
+        );
+    }
+
+    /// Two channels with different extranonce sizes cannot be given one
+    /// scriptSig cut at two places: accepted shares are remembered per channel,
+    /// so the same header would be credited on both.
+    #[test]
+    fn one_scriptsig_cannot_be_cut_for_two_channels() {
+        let mut s = negotiated_session_with_extended_channel();
+        let small = s.primary_channel.unwrap(); // prefix AABBCCDD, 8 rollable
+        let mut open = open_ext(2, &format!("{}.w", REGTEST_ADDR));
+        open.min_extranonce_size = 16;
+        let _ = handle_open_extended_mining_channel(&mut s, &open, [0x11, 0x22, 0x33, 0x44]);
+        let big = *s.channels.keys().find(|c| **c != small).unwrap();
+        assert_eq!(s.channels[&big].full_extranonce_size(), 20);
+        assert_eq!(s.channels[&small].full_extranonce_size(), 12);
+
+        let entry = distribution_entry(crate::bridge::DistributionAccounting::PoolWide);
+        let blob = conformant_outputs(&entry, 312_500_000);
+        let acc = accepted(entry);
+        let mut send = |cid: u32, token: u8, coinbase_prefix: Vec<u8>| {
+            let mut input = custom_job_input(cid, Token([token; 16]));
+            input.distribution_id = Some(9);
+            input.coinbase_tx_outputs = blob.clone();
+            input.coinbase_prefix = coinbase_prefix;
+            handle_set_custom_mining_job(
+                &mut s,
+                &input,
+                None,
+                Some(&distribution_allocation(REGTEST_ADDR, 1)),
+                Some(&acc),
+                TIP_MTP,
+                TIP_NOW_MS + 1_000,
+            )
+            .outbound
+            .remove(0)
+        };
+
+        // scriptSig: height | push 20 | 11223344 | 3 rolled | 0C | AABBCCDD | 8 rolled.
+        // The big channel rolls everything after its prefix, the 0C included.
+        let honest_big = vec![0x02, 0xC8, 0x00, 0x14];
+        let out = send(big, 1, honest_big.clone());
+        assert!(
+            matches!(out, OutboundFrame::SetCustomMiningJobSuccess { .. }),
+            "precondition: the big channel's job is a regular one, got {out:?}"
+        );
+
+        // The small channel's cut of the same bytes ends inside the 20-byte push.
+        let mut cut_inside_push = honest_big;
+        cut_inside_push.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x99, 0x99, 0x99, 0x0C]);
+        match send(small, 2, cut_inside_push) {
+            OutboundFrame::SetCustomMiningJobError { error_code, .. } => {
+                assert_eq!(error_code, ERR_INVALID_JOB_PARAM_COINBASE_PREFIX);
+            }
+            other => panic!("the second cut of one scriptSig must be refused, got {other:?}"),
+        }
+        // A prefix ending with another channel's push size is refused too.
+        assert!(matches!(
+            send(small, 3, vec![0x02, 0xC8, 0x00, 0x14]),
+            OutboundFrame::SetCustomMiningJobError { .. }
+        ));
+        // Control: the small channel's own shape is served.
+        let out = send(small, 4, vec![0x02, 0xC8, 0x00, 0x0C]);
+        assert!(
+            matches!(out, OutboundFrame::SetCustomMiningJobSuccess { .. }),
+            "got {out:?}"
         );
     }
 
@@ -7978,9 +8075,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A channel extranonce width differing from the declared gap is refused.
+    /// A declared gap differing from the channel's extranonce width is refused,
+    /// even when the scriptSig prefix names the channel's width.
     #[test]
-    fn a_channel_extranonce_wider_than_the_declared_slot_is_rejected() {
+    fn a_declared_slot_wider_than_the_channel_extranonce_is_rejected() {
         let mut s = solo_session_with_extended_channel();
         let cid = s.primary_channel.unwrap();
         let token = Token([1u8; 16]);
@@ -8004,10 +8102,19 @@ pub(crate) mod tests {
             "matching widths must be accepted"
         );
 
-        // Widen the channel's extranonce past the gap the declaration left.
+        // Declare one byte more scriptSig than prefix + channel extranonce fill.
+        let mut entry = entry;
+        entry.declared_job.coinbase_tx_prefix = bp_mining_job::serialize_coinbase_prefix(
+            2,
+            &FIXTURE_SCRIPT_SIG_PREFIX,
+            FIXTURE_SCRIPT_SIG_PREFIX.len() + FIXTURE_DECLARED_SLOT + 1,
+        );
+        let input = custom_job_matching(cid, &entry);
+        assert_eq!(
+            input.coinbase_prefix, FIXTURE_SCRIPT_SIG_PREFIX,
+            "precondition: the prefix itself still passes the extranonce-push check"
+        );
         let mut s = solo_session_with_extended_channel();
-        let cid = s.primary_channel.unwrap();
-        s.channels.get_mut(&cid).unwrap().extranonce_size += 1;
         let out = handle_set_custom_mining_job(
             &mut s,
             &input,
