@@ -867,24 +867,6 @@ struct PublicGroupDetail {
     member_count: usize,
     #[serde(serialize_with = "crate::time_range::ser_f64_jsnum")]
     total_hashrate: f64,
-    recent_blocks: Vec<RecentBlock>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RecentBlock {
-    id: i32,
-    group_id: Uuid,
-    block_height: i32,
-    created_at: String,
-    /// Masked; the full address is never sent.
-    address_label: String,
-    paid_sats: i64,
-    #[serde(serialize_with = "crate::time_range::ser_f64_jsnum")]
-    percent: f64,
-    shares_in_round: i64,
-    total_shares_in_round: i64,
-    row_type: String,
 }
 
 async fn public_one(
@@ -910,25 +892,9 @@ async fn public_one(
                     bp_client_live::hashrate_for_addresses(s.redis.as_ref(), &addrs).await,
                     || 0.0,
                 )?;
-                let history = bp_db::find_recent_group_block_history(&s.pool, id, 20).await?;
                 let mut summary = GroupSummary::from(group);
                 summary.creator_address = None; // never expose the creator publicly
                 Ok(PublicGroupDetail {
-                    recent_blocks: history
-                        .into_iter()
-                        .map(|h| RecentBlock {
-                            id: h.id,
-                            group_id: h.group_id,
-                            block_height: h.block_height,
-                            created_at: crate::time_range::format_iso_ms(h.created_at),
-                            address_label: bp_common::short_address(h.address.as_str()),
-                            paid_sats: h.paid_sats.to_i64(),
-                            percent: h.percent as f64,
-                            shares_in_round: h.shares_in_round,
-                            total_shares_in_round: h.total_shares_in_round,
-                            row_type: h.row_type,
-                        })
-                        .collect(),
                     summary,
                     member_count: members.len(),
                     total_hashrate,
