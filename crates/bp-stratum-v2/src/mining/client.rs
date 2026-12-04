@@ -54,10 +54,6 @@ pub type TemplateBroadcast =
 /// Protocol code for the mining sub-protocol (the `protocol` field of
 /// SV2 Overview/SetupConnection).
 pub const PROTOCOL_MINING: u8 = 0;
-/// Protocol code for the template-distribution sub-protocol (same field).
-/// A setup with it marks the session `is_tdp_client`; no mining jobs are
-/// sent to it.
-pub const PROTOCOL_TEMPLATE_DISTRIBUTION: u8 = 2;
 
 /// Miner REQUIRES standard mining jobs (no extranonce rolling).
 pub const FLAG_REQUIRES_STANDARD_JOBS: u32 = 1 << 0;
@@ -477,7 +473,6 @@ pub struct MiningSessionState<C: Clock> {
     // No `version_rolling` field: every job serves `VERSION_ROLLING_ALLOWED`.
     pub work_selection: bool,
     pub requires_standard_jobs: bool,
-    pub is_tdp_client: bool,
 
     // Extensions negotiated via ext 0x0001. A `Vec`, not a set: the read loop
     // hands it to the frame parser as `&[u16]` on every inbound frame.
@@ -491,7 +486,7 @@ pub struct MiningSessionState<C: Clock> {
     pub next_channel_id: u32,
     /// SV2 group channels: Extended channels of a non-`REQUIRES_STANDARD_JOBS`
     /// connection grouped by full extranonce size, so the broadcast sends ONE
-    /// job per group. Empty for standard-jobs / TDP / JDC connections.
+    /// job per group. Empty for standard-jobs / JDC connections.
     pub groups: GroupChannelRegistry,
 
     // Vardiff state
@@ -552,7 +547,6 @@ impl<C: Clock + Clone> MiningSessionState<C> {
             setup_complete: false,
             work_selection: false,
             requires_standard_jobs: false,
-            is_tdp_client: false,
             negotiated_extensions: Vec::new(),
             channels: HashMap::new(),
             primary_channel: None,
@@ -663,16 +657,11 @@ pub fn handle_setup_connection<C: Clock>(
     state: &mut MiningSessionState<C>,
     input: &SetupConnectionInput,
 ) -> HandlerOutcome {
-    // Mining (0) and TDP-only (2) are accepted. A TDP-only session gets no
-    // mining jobs (`apply_template_broadcast` returns early) and is never
-    // grouped.
-    let used_version = match crate::codec_common::setup_verdict(input, |protocol| {
-        protocol == PROTOCOL_MINING || protocol == PROTOCOL_TEMPLATE_DISTRIBUTION
-    }) {
-        Ok(version) => version,
-        Err(refusal) => return setup_rejected(refusal),
-    };
-    state.is_tdp_client = input.protocol == PROTOCOL_TEMPLATE_DISTRIBUTION;
+    let used_version =
+        match crate::codec_common::setup_verdict(input, |protocol| protocol == PROTOCOL_MINING) {
+            Ok(version) => version,
+            Err(refusal) => return setup_rejected(refusal),
+        };
 
     state.setup_complete = true;
     state.requires_standard_jobs = (input.flags & FLAG_REQUIRES_STANDARD_JOBS) != 0;
@@ -790,7 +779,7 @@ pub fn handle_open_standard_mining_channel<C: Clock + Clone>(
 }
 
 /// Eager SV2 group assignment (SV2 Mining/Group Channel): Extended channels of a
-/// connection without `REQUIRES_STANDARD_JOBS`, TDP or work selection are grouped
+/// connection without `REQUIRES_STANDARD_JOBS` or work selection are grouped
 /// by full extranonce size, so the broadcast sends ONE job per group. Returns the
 /// `group_channel_id` (from the channel-id namespace, so never colliding), or `0`.
 fn assign_channel_to_group<C: Clock>(
@@ -798,7 +787,7 @@ fn assign_channel_to_group<C: Clock>(
     channel_id: u32,
     full_extranonce_size: usize,
 ) -> u32 {
-    if state.requires_standard_jobs || state.is_tdp_client || state.work_selection {
+    if state.requires_standard_jobs || state.work_selection {
         return 0;
     }
     let next_channel_id = &mut state.next_channel_id;
@@ -1536,10 +1525,6 @@ pub fn apply_template_broadcast<C: Clock>(
     only_channel: Option<u32>,
 ) -> HandlerOutcome {
     let mut outcome = HandlerOutcome::default();
-
-    if state.is_tdp_client {
-        return outcome;
-    }
 
     let template = &broadcast.template;
     let is_new_block = matches!(broadcast.change, TemplateChange::NewBlock);
@@ -2473,21 +2458,6 @@ pub(crate) mod tests {
         assert!(!s.setup_complete);
     }
 
-    /// A TDP-only setup (protocol 2) succeeds and sets `is_tdp_client`.
-    #[test]
-    fn setup_connection_accepts_tdp_subprotocol_and_flags_state() {
-        let mut s = fresh_session();
-        let mut input = good_setup();
-        input.protocol = PROTOCOL_TEMPLATE_DISTRIBUTION;
-        let out = handle_setup_connection(&mut s, &input);
-        assert!(matches!(
-            out.outbound[0],
-            OutboundFrame::SetupConnectionSuccess { .. }
-        ));
-        assert!(s.is_tdp_client, "TDP-only flag must be set");
-        assert!(s.setup_complete);
-    }
-
     /// JDP on the mining port with a version range the pool does not speak:
     /// the protocol is checked first, and the refusal carries flags 0.
     #[test]
@@ -2508,56 +2478,51 @@ pub(crate) mod tests {
         assert!(!s.setup_complete);
     }
 
-    /// Any other sub-protocol gets `unsupported-protocol`.
+    /// Every sub-protocol but mining gets `unsupported-protocol` (SV2
+    /// Overview/SetupConnection): job declaration (1), template distribution
+    /// (2), and a code the spec does not define.
     #[test]
-    fn setup_connection_rejects_unknown_subprotocol() {
-        let mut s = fresh_session();
-        let mut input = good_setup();
-        input.protocol = 99;
-        let out = handle_setup_connection(&mut s, &input);
-        match &out.outbound[0] {
-            OutboundFrame::SetupConnectionError { error_code, .. } => {
-                assert_eq!(error_code, crate::codec_common::ERR_UNSUPPORTED_PROTOCOL);
-            }
-            _ => panic!("expected error"),
-        }
-        assert!(!s.is_tdp_client);
-        assert!(!s.setup_complete);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, SessionEvent::Disconnect { .. })),
-            "a rejected setup must ask the IO layer to close"
-        );
-    }
-
-    /// An accepted setup, including TDP-only, does not ask for a close.
-    #[test]
-    fn an_accepted_setup_does_not_ask_for_a_close() {
-        for (label, input) in [
-            ("mining", good_setup()),
-            ("tdp-only", {
-                let mut i = good_setup();
-                i.protocol = PROTOCOL_TEMPLATE_DISTRIBUTION;
-                i
-            }),
-        ] {
+    fn setup_connection_rejects_every_other_subprotocol() {
+        for protocol in [1, 2, 99] {
             let mut s = fresh_session();
+            let mut input = good_setup();
+            input.protocol = protocol;
             let out = handle_setup_connection(&mut s, &input);
+            match &out.outbound[0] {
+                OutboundFrame::SetupConnectionError { error_code, .. } => {
+                    assert_eq!(
+                        error_code,
+                        crate::codec_common::ERR_UNSUPPORTED_PROTOCOL,
+                        "protocol {protocol}"
+                    );
+                }
+                _ => panic!("protocol {protocol}: expected error"),
+            }
+            assert!(!s.setup_complete, "protocol {protocol}");
             assert!(
-                matches!(
-                    out.outbound[0],
-                    OutboundFrame::SetupConnectionSuccess { .. }
-                ),
-                "{label} must be accepted"
-            );
-            assert!(
-                !out.events
+                out.events
                     .iter()
                     .any(|e| matches!(e, SessionEvent::Disconnect { .. })),
-                "{label} must NOT be disconnected"
+                "protocol {protocol}: a rejected setup must ask the IO layer to close"
             );
         }
+    }
+
+    /// An accepted setup does not ask for a close.
+    #[test]
+    fn an_accepted_setup_does_not_ask_for_a_close() {
+        let mut s = fresh_session();
+        let out = handle_setup_connection(&mut s, &good_setup());
+        assert!(matches!(
+            out.outbound[0],
+            OutboundFrame::SetupConnectionSuccess { .. }
+        ));
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Disconnect { .. })),
+            "an accepted setup must not be disconnected"
+        );
     }
 
     // ── OpenStandardMiningChannel ──────────────────────────────────
@@ -4596,26 +4561,6 @@ pub(crate) mod tests {
             .unwrap_or_else(|| active_template(1, [0xAB; 32]));
         edit(&mut t);
         s.current_template = Some(Arc::new(t));
-    }
-
-    /// TDP-only sessions never receive mining-job frames.
-    #[test]
-    fn template_broadcast_skipped_for_tdp_client() {
-        let mut s = session_with_standard_channel();
-        s.is_tdp_client = true;
-        let mj = synthetic_mining_job_inputs();
-        let out = apply_template_broadcast(
-            &mut s,
-            &broadcast(TemplateChange::NewBlock, [0xAB; 32]),
-            &mj,
-            1_000,
-            None,
-        );
-        assert!(
-            out.outbound.is_empty(),
-            "TDP client must not receive any frames"
-        );
-        assert!(out.events.is_empty());
     }
 
     /// SV2 Mining/SetCustomMiningJob: `SetupConnection.flags` MUST contain

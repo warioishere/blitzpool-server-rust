@@ -884,6 +884,6 @@ mod tests {
             ),
         );
         let out = decode_mining_inbound(msg).unwrap();
-        assert!(out.is_none(), "TDP frames silently ignored on mining port");
+        assert!(out.is_none(), "TDP frames are ignored on the mining port");
     }
 }
