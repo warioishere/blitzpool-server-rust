@@ -887,6 +887,23 @@ fn power_of_two_difficulty(diff: Difficulty) -> Difficulty {
     Difficulty(bp_vardiff::round_up_to_power_of_two(v))
 }
 
+/// [`power_of_two_difficulty`] for a channel that declared `max_target`. The
+/// rounding keeps a value with dust above a rung on that rung, which can leave
+/// the target above `max_target`; then the next rung up is assigned. SV2
+/// Mining/SetTarget: the target MUST NOT exceed the client's maximum. An
+/// all-zero `max_target` declares none, as in
+/// [`clamp_difficulty_to_max_target`].
+fn power_of_two_difficulty_within(diff: Difficulty, max_target: &Target) -> Difficulty {
+    let rounded = power_of_two_difficulty(diff);
+    if rounded.as_f64() >= 1.0
+        && max_target.0 != [0u8; 32]
+        && difficulty_to_target(rounded) > *max_target
+    {
+        return Difficulty(rounded.as_f64() * 2.0);
+    }
+    rounded
+}
+
 /// Captured context the kind-specific closure needs.
 struct OpenContext {
     address: AddressId,
@@ -934,13 +951,14 @@ fn resolve_open_context<C: Clock>(
         // Already floored at `min_difficulty` in `MiningSessionState::new`.
         state.initial_difficulty
     };
-    let clamped = clamp_difficulty_to_max_target(floored, &Target::from_le_bytes(max_target_bytes));
+    let max_target = Target::from_le_bytes(max_target_bytes);
+    let clamped = clamp_difficulty_to_max_target(floored, &max_target);
     let assigned_difficulty = if clamped.as_f64() > MAX_REASONABLE_DIFFICULTY {
         return Err(err(ERR_MAX_TARGET_OUT_OF_RANGE));
     } else {
         // Power of two, so a translating proxy has nothing to round on the way
         // to the miner and both sides account for the same number.
-        power_of_two_difficulty(clamped)
+        power_of_two_difficulty_within(clamped, &max_target)
     };
 
     if state.address.is_none() {
@@ -1240,7 +1258,8 @@ pub fn handle_update_channel<C: Clock>(
             raw = Difficulty(ceiling);
         }
     }
-    let clamped = clamp_difficulty_to_max_target(raw, &Target::from_le_bytes(input.maximum_target));
+    let max_target = Target::from_le_bytes(input.maximum_target);
+    let clamped = clamp_difficulty_to_max_target(raw, &max_target);
     let new_diff = if clamped.as_f64() > MAX_REASONABLE_DIFFICULTY {
         // Keep the existing difficulty and target rather than accept an
         // unreasonable one: vardiff clamps to the kept target.
@@ -1249,11 +1268,14 @@ pub fn handle_update_channel<C: Clock>(
         channel.declared_max_target = input.maximum_target;
         // Power of two as on open, the floor included, so a translating proxy
         // has nothing to round; rounding up keeps it above the floor.
-        power_of_two_difficulty(if clamped < min_difficulty {
-            min_difficulty
-        } else {
-            clamped
-        })
+        power_of_two_difficulty_within(
+            if clamped < min_difficulty {
+                min_difficulty
+            } else {
+                clamped
+            },
+            &max_target,
+        )
     };
 
     if (new_diff.as_f64() - channel.session_difficulty.as_f64()).abs() < f64::EPSILON {
@@ -1354,10 +1376,11 @@ pub fn apply_vardiff_check<C: Clock>(state: &mut MiningSessionState<C>) -> Handl
         };
         // The engine already rounds to a power of two, but the clamp against a
         // declared max_target can land anywhere, so round again after it.
-        let clamped = power_of_two_difficulty(clamp_difficulty_to_max_target(
-            Difficulty(suggested),
-            &Target::from_le_bytes(channel.declared_max_target),
-        ));
+        let max_target = Target::from_le_bytes(channel.declared_max_target);
+        let clamped = power_of_two_difficulty_within(
+            clamp_difficulty_to_max_target(Difficulty(suggested), &max_target),
+            &max_target,
+        );
         if (clamped.as_f64() - channel.session_difficulty.as_f64()).abs() >= f64::EPSILON {
             let old = channel.session_difficulty;
             channel.session_difficulty = clamped;
@@ -4317,6 +4340,71 @@ pub(crate) mod tests {
             s.channels[&cid].session_difficulty > descended,
             "maximum_target is a MUST and must survive the no-raise guard"
         );
+    }
+
+    /// A `maximum_target` a hair harder than a power-of-two difficulty's
+    /// target: the rounding alone would settle on that power of two, a target
+    /// easier than the client allows. Once by the rounding's own tolerance,
+    /// once by a single unit, which the difficulty as a float cannot tell from
+    /// the rung.
+    #[test]
+    fn update_channel_never_assigns_a_target_above_a_max_target_next_to_a_rung() {
+        let rung = 1_048_576.0;
+        let rung_target = difficulty_to_target(Difficulty(rung));
+        let one_below = {
+            let mut bytes = rung_target.to_le_bytes();
+            for byte in &mut bytes {
+                let (value, borrow) = byte.overflowing_sub(1);
+                *byte = value;
+                if !borrow {
+                    break;
+                }
+            }
+            Target::from_le_bytes(bytes)
+        };
+        for max_target in [
+            difficulty_to_target(Difficulty(rung * (1.0 + 5e-10))),
+            one_below,
+        ] {
+            assert!(
+                rung_target > max_target,
+                "precondition: the rung itself is easier than max_target"
+            );
+            assert_eq!(
+                power_of_two_difficulty(clamp_difficulty_to_max_target(
+                    Difficulty(1.0),
+                    &max_target
+                )),
+                Difficulty(rung),
+                "precondition: the rounding alone lands on the rung"
+            );
+
+            let clock = Arc::new(TestClock::new(0));
+            let mut s = unproven_session(&clock);
+            let cid = s.primary_channel.unwrap();
+            let outcome = handle_update_channel(
+                &mut s,
+                &UpdateChannelInput {
+                    channel_id: cid,
+                    nominal_hash_rate: 1.0,
+                    maximum_target: max_target.to_le_bytes(),
+                },
+            );
+
+            assert_eq!(s.channels[&cid].session_difficulty, Difficulty(rung * 2.0));
+            let sent: Vec<_> = outcome
+                .outbound
+                .iter()
+                .filter_map(|frame| match frame {
+                    OutboundFrame::SetTarget { maximum_target, .. } => {
+                        Some(Target::from_le_bytes(*maximum_target))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0] <= max_target);
+        }
     }
 
     /// After an accepted share the silence cap no longer applies.
