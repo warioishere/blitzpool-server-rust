@@ -1224,3 +1224,61 @@ async fn a_spent_large_sum_leaves_no_float_remainder() {
     let counter: bool = conn.exists(key_shares_since_block(group)).await.unwrap();
     assert!(!counter, "no dust in the counter");
 }
+
+/// MONEY: a reset that runs while shares keep opening new buckets leaves
+/// bucket, index and aggregate in step in both lanes. A bucket the reset
+/// strands without its index entry would later be trimmed for more than the
+/// aggregate holds, taking the difference out of the miner's other shares.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_among_running_shares_strands_no_bucket() {
+    const ADDR: &str = "bc1qfoo";
+    let conn = match connect_or_skip(26).await {
+        Some(c) => c,
+        None => return,
+    };
+    let store = GroupRoundStore::new(conn.clone());
+    let group = "g_reset_race";
+    let mut conn = conn;
+
+    for round in 0..40i64 {
+        let first = round * 100;
+        let writer = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                for bid in first..first + 50 {
+                    let ts = bid * WINDOW_BUCKET_MS;
+                    store
+                        .record_share_windowed(None, group, ADDR, 1.0, ts)
+                        .await
+                        .unwrap();
+                    store
+                        .record_reject_windowed(group, ADDR, 1.0, ts)
+                        .await
+                        .unwrap();
+                }
+            })
+        };
+        while !writer.is_finished() {
+            store.reset_for_calendar(group).await.unwrap();
+        }
+        writer.await.unwrap();
+
+        for lane in [WindowLane::Accepted, WindowLane::Rejected] {
+            let mut in_buckets = 0.0;
+            for bid in first..first + 50 {
+                let key = lane.bucket_key(group, bid);
+                let held: Option<f64> = conn.hget(&key, ADDR).await.unwrap();
+                let indexed: Option<f64> = conn.zscore(lane.index_key(group), bid).await.unwrap();
+                assert_eq!(
+                    held.is_some(),
+                    indexed.is_some(),
+                    "{key}: a bucket lives exactly as long as its index entry"
+                );
+                in_buckets += held.unwrap_or(0.0);
+            }
+            let aggregate: Option<f64> = conn.hget(lane.aggregate_key(group), ADDR).await.unwrap();
+            assert_eq!(aggregate.unwrap_or(0.0), in_buckets, "{lane:?}");
+        }
+        store.reset_for_calendar(group).await.unwrap();
+    }
+}

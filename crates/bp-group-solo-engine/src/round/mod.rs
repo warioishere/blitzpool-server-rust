@@ -50,13 +50,13 @@ pub fn key_settled_blocks(group_id: &str) -> String {
     key(group_id, "settled-blocks")
 }
 /// Σ diff-1 the group's accepted shares carry since its last block, in both
-/// modes. A booked block takes its found-time share of it out; the calendar
+/// modes. A booked block takes its found-time share of it out; a round
 /// reset and removing a member leave it alone, dissolving the group drops it.
 pub fn key_shares_since_block(group_id: &str) -> String {
     key(group_id, "shares-since-block")
 }
-/// Count of calendar resets of the round. A block found before one has its
-/// round taken out already, so its booking leaves the round alone.
+/// Count of resets of the round, scheduled and manual. A block found before
+/// one has its round taken out already, so its booking leaves the round alone.
 pub fn key_round_generation(group_id: &str) -> String {
     key(group_id, "round-generation")
 }
@@ -222,7 +222,7 @@ return {
 /// round-generation; `ARGV` = block hash, counter at the find, subtract-round
 /// flag, round generation at the find, then `n` and `n` (address, diff) pairs
 /// of round shares, then `m` and `m` pairs of rejects. The round is left
-/// alone when a calendar reset came after the find. A remainder within float
+/// alone when a reset of the round came after the find. A remainder within float
 /// noise of zero is removed, so a member removed since the find leaves
 /// nothing behind.
 const SETTLE_BLOCK_LUA: &str = r#"
@@ -255,6 +255,31 @@ if ARGV[3] == '1' and same_round then
     subtract(KEYS[3], next_at)
 end
 redis.call('SADD', KEYS[1], ARGV[1])
+return 1
+"#;
+
+/// Wipe a group's round and both window lanes in one step: a share recorded
+/// between reading the bucket index and deleting it would leave its bucket
+/// behind without an index entry, and a later trim of that bucket would take
+/// more out of the aggregate than it holds. `KEYS` = round-generation,
+/// wbuckets, wrbuckets, then every other key to delete; `ARGV` = the bucket
+/// prefix of each lane, dissolve flag. Unless the group is dissolved, the
+/// generation moves along: a block parked across the wipe finds its round
+/// gone already and must not subtract from the new one.
+const WIPE_ROUND_LUA: &str = r#"
+for lane = 1, 2 do
+    for _, bid in ipairs(redis.call('ZRANGE', KEYS[1 + lane], 0, -1)) do
+        redis.call('DEL', ARGV[lane] .. bid)
+    end
+end
+for i = 2, #KEYS do
+    redis.call('DEL', KEYS[i])
+end
+if ARGV[3] == '1' then
+    redis.call('DEL', KEYS[1])
+else
+    redis.call('INCR', KEYS[1])
+end
 return 1
 "#;
 
@@ -535,25 +560,6 @@ impl GroupRoundStore {
             .collect())
     }
 
-    /// Delete all `Window`-mode keys for a group (every live bucket via the
-    /// index zset, plus the index and aggregate). Part of both reset paths so
-    /// a dissolve or scheduled reset cleans window state too.
-    async fn delete_window_keys(
-        &self,
-        conn: &mut ConnectionManager,
-        group_id: &str,
-    ) -> Result<(), RoundError> {
-        let mut keys: Vec<String> = Vec::new();
-        for lane in WindowLane::ALL {
-            let bucket_ids: Vec<i64> = conn.zrange(lane.index_key(group_id), 0, -1).await?;
-            keys.extend(bucket_ids.iter().map(|bid| lane.bucket_key(group_id, *bid)));
-            keys.push(lane.index_key(group_id));
-            keys.push(lane.aggregate_key(group_id));
-        }
-        let _: i64 = conn.del(keys).await?;
-        Ok(())
-    }
-
     /// Per-rejected-share counter for the address of a PROP group. `shares`
     /// is the diff-1-equivalent value the stratum layer reports per reject
     /// reason (typically 1.0). Wiped with the round by both reset paths.
@@ -749,11 +755,12 @@ impl GroupRoundStore {
         Ok(settled == 1)
     }
 
-    /// Scheduled (calendar-aligned) reset: the round's shares and rejects
-    /// start over. `last-accepted-share-at` stays, as on a booked block: it
-    /// is the kick-inactivity clock, not round state. The best share and the
-    /// shares since the last block stay; only the group's own block starts
-    /// them over (see [`Self::reset_best_share_for`], [`Self::settle_block`]).
+    /// The scheduled and the manual reset: the shares and rejects of the
+    /// round, or of a `Window` group's window, start over.
+    /// `last-accepted-share-at` stays, as on a booked block: it is the
+    /// kick-inactivity clock, not round state. The best share and the shares
+    /// since the last block stay; only the group's own block starts them over
+    /// (see [`Self::reset_best_share_for`], [`Self::settle_block`]).
     pub async fn reset_for_calendar(&self, group_id: &str) -> Result<(), RoundError> {
         self.wipe_round(group_id, false).await
     }
@@ -765,29 +772,30 @@ impl GroupRoundStore {
     }
 
     async fn wipe_round(&self, group_id: &str, dissolve: bool) -> Result<(), RoundError> {
-        let mut conn = self.conn.clone();
         let mut keys = vec![
             key_by_address(group_id),
             key_rejected_shares(group_id),
             // NOT `key_applied`: an un-ACKed satellite batch would otherwise
             // be reapplied into the fresh round on redelivery.
         ];
+        keys.extend(WindowLane::ALL.map(|lane| lane.aggregate_key(group_id)));
         if dissolve {
             keys.push(key_last_accepted_share_at(group_id));
             keys.push(key_best_share(group_id));
             keys.push(key_shares_since_block(group_id));
             keys.push(key_settled_blocks(group_id));
-            keys.push(key_round_generation(group_id));
         }
-        let mut wipe = redis::pipe();
-        wipe.atomic().del(keys).ignore();
-        if !dissolve {
-            // In the same step as the wipe: a block parked across this reset
-            // finds its round gone already and must not subtract from the new one.
-            wipe.incr(key_round_generation(group_id), 1).ignore();
+        let script = redis::Script::new(WIPE_ROUND_LUA);
+        let mut invocation = script.prepare_invoke();
+        invocation.key(key_round_generation(group_id));
+        for lane in WindowLane::ALL {
+            invocation
+                .key(lane.index_key(group_id))
+                .arg(lane.bucket_prefix(group_id));
         }
-        let _: () = wipe.query_async(&mut conn).await?;
-        self.delete_window_keys(&mut conn, group_id).await?;
+        invocation.key(keys).arg(if dissolve { "1" } else { "0" });
+        let mut conn = self.conn.clone();
+        let _: i64 = invocation.invoke_async(&mut conn).await?;
         Ok(())
     }
 
