@@ -9,6 +9,7 @@
 use bp_common::AddressId;
 use bp_group_solo_engine::config::GroupSoloEngineConfig;
 use bp_group_solo_engine::engine::{FoundGroupBlock, GroupSoloEngine};
+use bp_group_solo_engine::round::WINDOW_BUCKET_MS;
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -915,30 +916,187 @@ async fn round_total(h: &Harness) -> f64 {
         .total_shares
 }
 
-/// A Window group has no round; its window is not the admin's to wipe.
-#[tokio::test]
-async fn a_window_group_refuses_a_manual_reset() {
-    use bp_group_solo_engine::reset::ResetError;
-    let h = match spawn_or_skip(5, None).await {
-        Some(h) => h,
-        None => return,
-    };
+async fn make_window_group(h: &Harness) {
     sqlx::query(r#"UPDATE pplns_group SET "payoutMode" = 'window' WHERE id = $1"#)
         .bind(h.group_id)
         .execute(&h.pool)
         .await
         .expect("window mode");
+}
+
+/// The admin's reset empties a Window group's window, both lanes, and waits
+/// out the same cooldown as a Prop group's. The best share, the shares since
+/// the last block, the inactivity clock and the dedup set stay; the next
+/// share counts at once.
+#[tokio::test]
+async fn a_manual_reset_empties_a_window_group_and_the_window_goes_on() {
+    use bp_group_solo_engine::reset::ResetError;
+    const MINER: &str = "test_eng_window_reset";
+    let h = match spawn_or_skip(29, None).await {
+        Some(h) => h,
+        None => return,
+    };
+    make_window_group(&h).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    // Two buckets, so the reset has more than the current one to drop.
+    for (id, ts) in [("s-old", now - WINDOW_BUCKET_MS), ("s-new", now)] {
+        h.engine
+            .record_share(Some(id), h.group_id, MINER, 50.0, 900.0, ts)
+            .await
+            .unwrap();
+    }
+    h.engine
+        .record_reject(h.group_id, MINER, 3.0)
+        .await
+        .unwrap();
+    let reader = h.engine.reader();
+    let before = reader.round_stats(h.group_id).await.unwrap();
+    assert_eq!(
+        (before.total_shares, before.total_rejected),
+        (100.0, 3.0),
+        "precondition: both lanes hold the member's work"
+    );
+    let timeline = reader.window_timeline(h.group_id).await.unwrap();
+    assert_eq!(timeline.buckets.len(), 2, "precondition: two buckets");
+
     let group = bp_db::find_group(&h.pool, h.group_id)
         .await
         .unwrap()
         .unwrap();
+    let reset_at = h
+        .engine
+        .reset_round_now(&group)
+        .await
+        .expect("manual reset");
+
+    let after = reader.round_stats(h.group_id).await.unwrap();
+    assert_eq!((after.total_shares, after.total_rejected), (0.0, 0.0));
+    let timeline = reader.window_timeline(h.group_id).await.unwrap();
+    assert!(timeline.buckets.is_empty(), "{timeline:?}");
+    let best = reader.best_difficulty(h.group_id).await.unwrap();
+    assert_eq!(best.map(|b| b.difficulty), Some(900.0));
+    assert_eq!(reader.shares_since_block(h.group_id).await.unwrap(), 100.0);
+    assert_eq!(
+        h.engine
+            .round()
+            .read_last_accepted_share_at(&h.group_id.to_string(), MINER)
+            .await
+            .unwrap(),
+        Some(now)
+    );
+    let group = bp_db::find_group(&h.pool, h.group_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(group.last_round_reset_at, Some(reset_at));
+    assert_eq!(group.last_manual_round_reset_at, Some(reset_at));
+
+    // A redelivery of a share from before the reset stays out; a new one counts.
+    for (id, credited) in [("s-new", 50.0), ("s-next", 7.0)] {
+        h.engine
+            .record_share(Some(id), h.group_id, MINER, credited, credited, now)
+            .await
+            .unwrap();
+    }
+    assert_eq!(round_total(&h).await, 7.0);
+
     let refused = h.engine.reset_round_now(&group).await.unwrap_err();
-    assert!(matches!(refused, ResetError::WindowGroup), "{refused:?}");
+    assert!(
+        matches!(refused, ResetError::ManualResetCooldown { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(round_total(&h).await, 7.0, "a refused reset wipes nothing");
+
+    drop_harness(h).await;
+}
+
+/// MONEY: a Window group's block found before a manual reset and booked after
+/// it keeps the history of the window it covered, leaves the shares mined
+/// since the reset whole, and the next job pays only those.
+#[tokio::test]
+async fn a_window_reset_while_the_block_is_parked_keeps_block_and_new_window_apart() {
+    let h = match spawn_or_skip(30, None).await {
+        Some(h) => h,
+        None => return,
+    };
+    make_window_group(&h).await;
+    let before = AddressId::new("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").unwrap();
+    let after = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+    let reward = 312_500_000;
+    let height = 9_995_061;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    h.engine
+        .record_share(None, h.group_id, before.as_str(), 100.0, 100.0, now)
+        .await
+        .unwrap();
+    let dist = h
+        .engine
+        .build_distribution(h.group_id, reward, &before)
+        .await
+        .expect("build");
+    let parked = found(&h.engine, h.group_id, height).await;
+    assert_eq!(
+        parked.round_at_find.payout_shares.get(before.as_str()),
+        Some(&100.0),
+        "precondition: the block covers the window before the reset"
+    );
+
     let group = bp_db::find_group(&h.pool, h.group_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(group.last_manual_round_reset_at, None);
+    h.engine
+        .reset_round_now(&group)
+        .await
+        .expect("manual reset");
+    // Both members mine on, the one the block paid included.
+    for (address, credited) in [(before.as_str(), 40.0), (after, 30.0)] {
+        h.engine
+            .record_share(None, h.group_id, address, credited, credited, now + 1)
+            .await
+            .unwrap();
+    }
+    h.engine
+        .on_block_found(h.group_id, parked, &actual_paying_exactly(&dist, reward))
+        .await
+        .expect("apply");
+
+    let window = h.engine.reader().round_stats(h.group_id).await.unwrap();
+    assert_eq!(window.per_address.get(before.as_str()), Some(&40.0));
+    assert_eq!(window.per_address.get(after), Some(&30.0));
+    assert_eq!(
+        h.engine
+            .reader()
+            .shares_since_block(h.group_id)
+            .await
+            .unwrap(),
+        70.0,
+        "the counter, which the reset keeps, loses exactly the block's share"
+    );
+    let (shares, total): (i64, i64) = sqlx::query_as(
+        r#"SELECT "sharesInRound", "totalSharesInRound" FROM pplns_group_block_history
+           WHERE "groupId" = $1 AND "blockHeight" = $2 AND address = $3"#,
+    )
+    .bind(h.group_id)
+    .bind(height)
+    .bind(before.as_str())
+    .fetch_one(&h.pool)
+    .await
+    .expect("the member's history row");
+    assert_eq!((shares, total), (100, 100));
+
+    let next = h
+        .engine
+        .build_distribution(h.group_id, reward, &before)
+        .await
+        .expect("next build");
+    let paid = actual_paying_exactly(&next, reward).paid_by_address;
+    let ratio = paid[before.as_str()] as f64 / paid[after] as f64;
+    assert!(
+        (ratio - 40.0 / 30.0).abs() < 1e-6,
+        "the next job splits by the shares since the reset: {paid:?}"
+    );
 
     drop_harness(h).await;
 }

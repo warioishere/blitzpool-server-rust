@@ -471,7 +471,7 @@ struct RoundResetResponse {
     last_round_reset_at: String,
 }
 
-/// The admin resets the Team's round now, outside its schedule.
+/// The admin resets the Team's round, or its window, now.
 async fn reset_round_now(
     State(state): State<SharedState>,
     Path(id): Path<Uuid>,
@@ -493,16 +493,12 @@ async fn reset_round_now(
     }))
 }
 
-/// The two refusals of a manual round reset get their own code; anything
+/// The cooldown refusal of a manual round reset gets its own code; anything
 /// else is the engine failing.
 pub(crate) fn round_reset_to_api_error(e: bp_group_solo_engine::reset::ResetError) -> ApiError {
     use axum::http::StatusCode;
     use bp_group_solo_engine::reset::ResetError as R;
     match e {
-        R::WindowGroup => ApiError::GroupService {
-            code: "window-group-has-no-round",
-            status: StatusCode::CONFLICT,
-        },
         R::ManualResetCooldown { .. } => ApiError::GroupService {
             code: "round-reset-cooldown",
             status: StatusCode::TOO_MANY_REQUESTS,

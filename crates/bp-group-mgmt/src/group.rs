@@ -127,7 +127,7 @@ impl RoundResetPreset {
 /// Per-group payout mode, **immutable** after creation (no live state
 /// migration between modes). `Prop` pays PROP per round, wiped on block or
 /// calendar/manual reset; `Window` pays the last N days of shares, with N
-/// taken from the reset-cadence config.
+/// taken from the reset-cadence config, or those since a later manual reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayoutMode {
     Prop,

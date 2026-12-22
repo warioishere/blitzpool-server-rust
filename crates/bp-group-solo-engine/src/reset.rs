@@ -59,8 +59,6 @@ pub enum ResetError {
     InvalidTimezone(String),
     #[error("invalid round-reset preset: {0:?}")]
     InvalidPreset(String),
-    #[error("a Window group has no round to reset")]
-    WindowGroup,
     #[error("the last manual reset is too recent; the next is allowed at {retry_at_ms}")]
     ManualResetCooldown { retry_at_ms: i64 },
 }
@@ -307,15 +305,11 @@ impl<C: Clock> GroupResetRunner<C> {
 
     /// Reset `group`'s round now, on its admin's request: the same wipe as a
     /// scheduled reset, whatever the schedule says. The stamp restarts the
-    /// schedule's count, so a `custom` interval runs from this reset. Refused
-    /// for a Window group, whose round is its window, and within
-    /// [`MANUAL_RESET_COOLDOWN_MS`] of the last manual reset. Returns the
-    /// stamped time.
+    /// schedule's count, so a `custom` interval runs from this reset. A Window
+    /// group, which has no schedule, starts its window over and keeps sliding.
+    /// Refused within [`MANUAL_RESET_COOLDOWN_MS`] of the last manual reset.
+    /// Returns the stamped time.
     pub async fn reset_now(&self, group: &PplnsGroupRow) -> Result<i64, ResetError> {
-        match group.payout_mode {
-            PayoutMode::Prop => {}
-            PayoutMode::Window => return Err(ResetError::WindowGroup),
-        }
         let now_ms = self.clock.now().timestamp_millis();
         if let Some(last) = group.last_manual_round_reset_at {
             let retry_at_ms = last + MANUAL_RESET_COOLDOWN_MS;

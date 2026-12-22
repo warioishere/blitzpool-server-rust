@@ -40,8 +40,8 @@ fn reset(id: uuid::Uuid, token: Option<&str>) -> Request<axum::body::Body> {
 }
 
 /// Without the admin token nothing is wiped; with it the round is empty and
-/// the Team shows the manual reset; a second one meets the cooldown; a
-/// Window Team is refused.
+/// the Team shows the manual reset; a second one meets the cooldown. A
+/// Window Team's reset answers the same and empties its window.
 #[tokio::test]
 async fn the_admin_resets_the_round_once_per_cooldown() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
@@ -125,9 +125,27 @@ async fn the_admin_resets_the_round_once_per_cooldown() {
     .execute(&pool)
     .await
     .expect("window mode");
+    // Straight into the window: the engine keeps the mode it looked up above.
+    engine
+        .round()
+        .record_share_windowed(
+            None,
+            &id.to_string(),
+            MINER,
+            50.0,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .expect("window share");
+    assert_eq!(
+        round_total().await,
+        50.0,
+        "precondition: the window holds it"
+    );
     let (status, body) = call(&app, reset(id, Some(&created.admin_token))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "window-group-has-no-round");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["lastRoundResetAt"].is_string(), "{body}");
+    assert_eq!(round_total().await, 0.0);
 
     let _ = sqlx::query("DELETE FROM pplns_group WHERE id = $1")
         .bind(id)
