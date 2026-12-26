@@ -110,6 +110,18 @@ pub async fn find_active_session_keys(pool: &PgPool) -> Result<Vec<ClientRow>, D
     .map_err(DbError::from)
 }
 
+/// How many sessions are active: `totalMiners` in `/api/pool`. Sessions
+/// without a user agent are left out, so the number equals the sum of the
+/// `/api/info` `userAgents` counts.
+pub async fn count_active_sessions(pool: &PgPool) -> Result<i64, DbError> {
+    let count = sqlx::query_scalar!(
+        r#"SELECT COUNT("userAgent") FROM client_entity WHERE "deletedAt" IS NULL"#
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(count.unwrap_or(0))
+}
+
 /// Active session rows for an address list. Only active rows: the numbers
 /// come from the live hashes, which a retired session no longer has, so
 /// counting it would mix two populations.

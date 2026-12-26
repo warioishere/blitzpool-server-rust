@@ -705,12 +705,7 @@ async fn pool(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
                     bp_client_live::pool_hashrate(s.redis.as_ref()).await,
                     || 0.0,
                 )?;
-                let total_miners: i64 =
-                    sqlx::query_scalar!(r#"SELECT COUNT("userAgent") FROM client_entity"#,)
-                        .fetch_one(&s.pool)
-                        .await
-                        .map_err(|e| ApiError::Db(bp_db::DbError::Sqlx(e)))?
-                        .unwrap_or(0);
+                let total_miners = bp_db::count_active_sessions(&s.pool).await?;
                 let blocks_found: Vec<FoundBlockEntry> = find_found_blocks(&s.pool)
                     .await?
                     .into_iter()

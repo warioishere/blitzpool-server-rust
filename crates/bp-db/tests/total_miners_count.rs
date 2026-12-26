@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Verifies that the `totalMiners` COUNT query includes soft-deleted
-//! client rows. The `/api/pool` response must count all clients, not
-//! only active sessions, so the query carries no deletedAt filter.
+//! `totalMiners` in `/api/pool` counts active sessions only: a disconnected
+//! session keeps its soft-deleted row until the cleanup cron removes it.
+//!
+//! The count spans the whole table, so the test compares differences. That
+//! holds only while it is the sole test in this binary.
 
-use bp_db::{bulk_upsert_clients, ClientUpsert};
+use bp_db::{bulk_upsert_clients, count_active_sessions, ClientUpsert};
 use sqlx::PgPool;
 
 async fn cleanup(pool: &PgPool, session_ids: &[&str]) {
@@ -17,7 +19,7 @@ async fn cleanup(pool: &PgPool, session_ids: &[&str]) {
 }
 
 #[tokio::test]
-async fn total_miners_counts_soft_deleted_rows() {
+async fn total_miners_skips_soft_deleted_sessions() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;
     };
@@ -26,6 +28,7 @@ async fn total_miners_counts_soft_deleted_rows() {
     const SID_ACTIVE: &str = "tmca0001";
     const SID_DELETED: &str = "tmcd0002";
     cleanup(&pool, &[SID_ACTIVE, SID_DELETED]).await;
+    let before = count_active_sessions(&pool).await.expect("count before");
 
     // Insert both as active first.
     for sid in [SID_ACTIVE, SID_DELETED] {
@@ -43,6 +46,9 @@ async fn total_miners_counts_soft_deleted_rows() {
         .expect("bulk_upsert_clients");
     }
 
+    let both_active = count_active_sessions(&pool).await.expect("count active");
+    assert_eq!(both_active - before, 2, "both active sessions count");
+
     // Soft-delete the second session.
     sqlx::query(r#"UPDATE client_entity SET "deletedAt" = 1700000001000 WHERE "sessionId" = $1"#)
         .bind(SID_DELETED)
@@ -50,20 +56,11 @@ async fn total_miners_counts_soft_deleted_rows() {
         .await
         .expect("soft-delete");
 
-    // Run the exact query used by the /api/pool totalMiners field.
-    let count: Option<i64> = sqlx::query_scalar(
-        r#"SELECT COUNT("userAgent") FROM client_entity
-           WHERE "sessionId" = ANY($1)"#,
-    )
-    .bind(&[SID_ACTIVE, SID_DELETED] as &[&str])
-    .fetch_one(&pool)
-    .await
-    .expect("count query");
-
+    let one_deleted = count_active_sessions(&pool).await.expect("count after");
     assert_eq!(
-        count.unwrap_or(0),
-        2,
-        "both active and soft-deleted sessions must be counted"
+        one_deleted - before,
+        1,
+        "a soft-deleted session must not count"
     );
 
     cleanup(&pool, &[SID_ACTIVE, SID_DELETED]).await;
