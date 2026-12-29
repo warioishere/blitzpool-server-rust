@@ -72,6 +72,22 @@ impl MembershipChangeNotifier for StreamCacheNotifier {
     }
 }
 
+/// Publish a group invalidation after every round reset this process applies,
+/// until its engine is gone. The loop resets on `payout`, an admin through
+/// `api`; the Group-Solo builds that pay the old round are on `front`, which
+/// drops them on this event.
+pub(crate) fn announce_round_resets(engine: &GroupSoloEngine, redis: ConnectionManager) {
+    let notifier = StreamCacheNotifier::new(redis);
+    let mut resets = engine.applied_resets();
+    // The loop may have reset before this subscribed.
+    resets.mark_changed();
+    tokio::spawn(async move {
+        while resets.changed().await.is_ok() {
+            notifier.membership_changed(cache_kind::GROUP).await;
+        }
+    });
+}
+
 /// Spawn the Front-side cache sync: the shared stream runner drains
 /// `cache:invalidate` (retrying the group until it exists, replaying its
 /// pending entries) and rebuilds the matching cache, and a timer rebuilds the

@@ -504,6 +504,9 @@ async fn main() -> ExitCode {
     // Created before the confirmation watcher and the block-found applier,
     // which settle through it.
     let settle_signal = crate::settlement::SettlementSignal::new(handles.redis.clone());
+    if let Some(group_solo) = engines.group_solo.as_ref() {
+        crate::cache_sync::announce_round_resets(group_solo, handles.redis.clone());
+    }
 
     // One JDP bridge shared by both servers: JDP registers declared jobs, the
     // SV2 mining server resolves `SetCustomMiningJob` against them. A second

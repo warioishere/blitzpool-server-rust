@@ -566,6 +566,11 @@ impl GroupSoloEngine {
         self.inner.reset_runner.reset_now(group).await
     }
 
+    /// See [`GroupResetRunner::applied_resets`](crate::reset::GroupResetRunner::applied_resets).
+    pub fn applied_resets(&self) -> watch::Receiver<u64> {
+        self.inner.reset_runner.applied_resets()
+    }
+
     /// Stop the round-reset loop. It is not joined, so a shutdown time-out is
     /// the caller's concern.
     pub fn shutdown(&self) {

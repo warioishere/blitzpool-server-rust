@@ -18,7 +18,7 @@ use bp_db::{
 };
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -37,6 +37,9 @@ pub const RESET_DEBOUNCE_MS: i64 = 60_000;
 /// Slack on the `custom` elapsed-check: across DST a day is 23 h or 25 h,
 /// so without it an N-day schedule could miss its Nth daily fire.
 pub const DST_TOLERANCE_MS: i64 = 12 * 60 * 60 * 1000;
+
+/// How long after its 00:00 a missed reset is still made up for.
+pub const MAX_RESET_DELAY: SignedDuration = SignedDuration::from_hours(24);
 
 /// How long a Team waits between two manual resets, so its admin cannot
 /// keep wiping the members' round.
@@ -163,6 +166,20 @@ pub fn is_due(
     compute_next_fire(schedule, last_reset_at_ms, since) <= now
 }
 
+/// The moment from which a 00:00 without a reset is one that was missed,
+/// because it failed or nothing ran then: the last reset, or the last settings
+/// change if that is later, since a new schedule starts with it. A 00:00 within
+/// the debounce of the last reset is covered by it, and one more than
+/// [`MAX_RESET_DELAY`] ago is given up: the round has long gone on.
+fn outstanding_since(group: &PplnsGroupRow, now: Timestamp) -> Timestamp {
+    let last = group
+        .last_round_reset_at
+        .map_or(0, |last| last + RESET_DEBOUNCE_MS);
+    Timestamp::from_millisecond(group.updated_at.max(last))
+        .unwrap_or(Timestamp::MAX)
+        .max(now - MAX_RESET_DELAY)
+}
+
 /// The first date after `today` whose 00:00 the preset names. Steps by date,
 /// not by 24 h: a DST day has 23 or 25.
 fn next_fire_date(preset: &RoundResetPreset, today: Date) -> Date {
@@ -192,17 +209,61 @@ fn midnight_on(tz: &TimeZone, date: Date) -> Timestamp {
 
 // ── Reset action ────────────────────────────────────────────────────
 
-/// Resets across Redis + PG, which cannot share a transaction: Redis is
-/// wiped first and the PG stamp comes last.
+/// Which columns a reset stamps.
+enum Stamp {
+    Scheduled,
+    Manual,
+}
+
+/// Resets across Redis + PG, which cannot share a transaction; see
+/// `wipe_and_stamp` for the order.
 pub struct GroupResetRunner<C: Clock> {
     pool: PgPool,
     round: GroupRoundStore,
     clock: Arc<C>,
+    /// Counts the applied resets.
+    applied: Arc<watch::Sender<u64>>,
 }
 
 impl<C: Clock> GroupResetRunner<C> {
     pub fn new(pool: PgPool, round: GroupRoundStore, clock: Arc<C>) -> Self {
-        Self { pool, round, clock }
+        Self {
+            pool,
+            round,
+            clock,
+            applied: Arc::new(watch::Sender::new(0)),
+        }
+    }
+
+    /// Changes with every applied reset, scheduled or manual: whatever was
+    /// built from the round before it still pays that round.
+    pub fn applied_resets(&self) -> watch::Receiver<u64> {
+        self.applied.subscribe()
+    }
+
+    /// The stamp is written before the wipe and committed after it. A database
+    /// that refuses the stamp thus stops the wipe: without a stamp the reset
+    /// stays outstanding, and the loop would wipe the round on every tick. A
+    /// failed wipe takes the stamp back, so the reset is tried again.
+    async fn wipe_and_stamp(
+        &self,
+        group_id: Uuid,
+        now_ms: i64,
+        stamp: Stamp,
+    ) -> Result<(), ResetError> {
+        let mut tx = self.pool.begin().await.map_err(DbError::from)?;
+        match stamp {
+            Stamp::Scheduled => {
+                update_pplns_group_last_reset_at(&mut *tx, group_id, now_ms).await?;
+            }
+            Stamp::Manual => {
+                stamp_pplns_group_manual_reset(&mut *tx, group_id, now_ms).await?;
+            }
+        }
+        self.round.reset_for_calendar(&group_id.to_string()).await?;
+        self.applied.send_modify(|n| *n += 1);
+        tx.commit().await.map_err(DbError::from)?;
+        Ok(())
     }
 
     /// Run one scheduled reset; `Ok(false)` when debounced or the custom
@@ -250,12 +311,8 @@ impl<C: Clock> GroupResetRunner<C> {
             }
         }
 
-        let group_key = group_id.to_string();
-
-        self.round.reset_for_calendar(&group_key).await?;
-        // Stamp last so the debounce on the next tick reads the fresh value.
-        update_pplns_group_last_reset_at(&self.pool, group_id, now_ms).await?;
-
+        self.wipe_and_stamp(group_id, now_ms, Stamp::Scheduled)
+            .await?;
         info!(%group_id, "group-solo scheduled round-reset applied");
         Ok(true)
     }
@@ -274,16 +331,17 @@ impl<C: Clock> GroupResetRunner<C> {
                 return Err(ResetError::ManualResetCooldown { retry_at_ms });
             }
         }
-        self.round.reset_for_calendar(&group.id.to_string()).await?;
-        stamp_pplns_group_manual_reset(&self.pool, group.id, now_ms).await?;
+        self.wipe_and_stamp(group.id, now_ms, Stamp::Manual).await?;
         info!(group_id = %group.id, "group-solo manual round-reset applied");
         Ok(now_ms)
     }
 
-    /// Reset every group whose scheduled 00:00 fell in `(since, now]`. Each
-    /// group's schedule comes from its current row, so a settings change or
-    /// a dissolve applies here whichever process wrote it. `Err` only when
-    /// the groups could not be read; a failed single reset is logged.
+    /// Reset every group whose scheduled 00:00 fell in `(since, now]`, or
+    /// earlier and is still outstanding (`outstanding_since`). Each group's
+    /// schedule comes from its current row, so a settings change or a dissolve
+    /// applies here whichever process wrote it. `Err` only when the groups
+    /// could not be read; a failed single reset is logged and stays
+    /// outstanding.
     pub async fn reset_due_groups(
         &self,
         since: Timestamp,
@@ -292,6 +350,7 @@ impl<C: Clock> GroupResetRunner<C> {
         for group in list_active_pplns_groups(&self.pool).await? {
             match scheduled_reset(&group) {
                 Ok(Some(schedule)) => {
+                    let since = since.min(outstanding_since(&group, now));
                     if is_due(&schedule, group.last_round_reset_at, since, now) {
                         if let Err(e) = self.reset_scheduled(group.id).await {
                             warn!(group_id = %group.id, error = %e, "round-reset firing failed");
@@ -317,6 +376,7 @@ impl<C: Clock> Clone for GroupResetRunner<C> {
             pool: self.pool.clone(),
             round: self.round.clone(),
             clock: self.clock.clone(),
+            applied: self.applied.clone(),
         }
     }
 }
@@ -324,8 +384,9 @@ impl<C: Clock> Clone for GroupResetRunner<C> {
 // ── Background loop ─────────────────────────────────────────────────
 
 /// The one reset loop: every [`RESET_POLL_INTERVAL`] it resets the groups
-/// whose 00:00 passed since the previous tick. A failed read of the groups
-/// keeps that window open, so the next tick still sees its fires.
+/// whose 00:00 passed since the previous tick or is still outstanding. A failed
+/// read of the groups keeps that window open: a settings change in it would
+/// hide the fire from the outstanding ones.
 pub fn spawn_reset_loop<C: Clock>(
     runner: GroupResetRunner<C>,
     mut cancel_rx: watch::Receiver<bool>,
@@ -359,8 +420,6 @@ async fn wait_or_cancel(wait: Duration, cancel_rx: &mut watch::Receiver<bool>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::SignedDuration;
-
     const VIENNA: &str = "Europe/Vienna";
     const ZURICH: &str = "Europe/Zurich";
     const SANTIAGO: &str = "America/Santiago";

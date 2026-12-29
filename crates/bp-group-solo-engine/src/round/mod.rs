@@ -283,6 +283,23 @@ end
 return 1
 "#;
 
+/// Take one address out of both window lanes. One script, so that no share
+/// opens a bucket in between: that bucket would keep an amount its aggregate
+/// lacks, and a later trim would take it from the member's newer shares.
+/// `KEYS` = bucket index and aggregate of the accepted, then of the rejected
+/// lane; `ARGV` = address, bucket-key prefix of each lane. Returns the
+/// accepted amount that was in the window.
+const FORGET_WINDOW_MEMBER_LUA: &str = r#"
+local removed = redis.call('HGET', KEYS[2], ARGV[1])
+for lane = 1, 2 do
+    for _, bid in ipairs(redis.call('ZRANGE', KEYS[2 * lane - 1], 0, -1)) do
+        redis.call('HDEL', ARGV[1 + lane] .. bid, ARGV[1])
+    end
+    redis.call('HDEL', KEYS[2 * lane], ARGV[1])
+end
+return removed
+"#;
+
 /// Append one rejected share into its time bucket. `KEYS` = wrbuckets,
 /// window:rejected, wrbucket:{bid}; `ARGV` = difficulty, address, bucket_id.
 /// No dedup: rejects carry no share id and are never redelivered.
@@ -898,24 +915,17 @@ impl GroupRoundStore {
                 removed_diff
             }
             PayoutMode::Window => {
-                let removed_diff = read_hash_f64(
-                    &mut conn,
-                    WindowLane::Accepted.aggregate_key(group_id),
-                    address,
-                )
-                .await?;
-                // Every live bucket of both lanes, then the aggregates, so a
-                // later trim decrements nothing for this address.
-                let mut pipe = redis::pipe();
+                let script = redis::Script::new(FORGET_WINDOW_MEMBER_LUA);
+                let mut invocation = script.prepare_invoke();
+                invocation.arg(address);
                 for lane in WindowLane::ALL {
-                    let bucket_ids: Vec<i64> = conn.zrange(lane.index_key(group_id), 0, -1).await?;
-                    for bid in bucket_ids {
-                        pipe.hdel(lane.bucket_key(group_id, bid), address).ignore();
-                    }
-                    pipe.hdel(lane.aggregate_key(group_id), address).ignore();
+                    invocation
+                        .key(lane.index_key(group_id))
+                        .key(lane.aggregate_key(group_id))
+                        .arg(lane.bucket_prefix(group_id));
                 }
-                pipe.query_async::<()>(&mut conn).await?;
-                removed_diff
+                let removed: Option<String> = invocation.invoke_async(&mut conn).await?;
+                positive_diff(removed)
             }
         };
 
@@ -934,18 +944,20 @@ impl GroupRoundStore {
     }
 }
 
-/// One `addr → diff` field of a hash as a finite, positive number, else 0.
+/// One `addr → diff` field of a hash, see [`positive_diff`].
 async fn read_hash_f64(
     conn: &mut ConnectionManager,
     key: String,
     field: &str,
 ) -> Result<f64, RoundError> {
-    Ok(conn
-        .hget::<_, _, Option<String>>(key, field)
-        .await?
-        .and_then(|s| s.parse::<f64>().ok())
+    Ok(positive_diff(conn.hget(key, field).await?))
+}
+
+/// A stored amount as a finite, positive number, else 0.
+fn positive_diff(raw: Option<String>) -> f64 {
+    raw.and_then(|s| s.parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.0)
-        .unwrap_or(0.0))
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]
