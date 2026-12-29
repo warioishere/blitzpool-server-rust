@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
-use bp_template_distribution::{TdpConfig, TdpHandle, TemplateUpdate};
+use bp_template_distribution::{TdpConfig, TdpError, TdpHandle, TemplateUpdate};
 use tokio::sync::broadcast::error::RecvError;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -98,6 +98,8 @@ async fn tdp_emits_new_template_after_block() {
 }
 
 /// The worker reconnects on its own after bitcoind restarts on the same socket.
+/// A block on a template of before the restart is refused, while the node is
+/// away and once it is back, since the node no longer knows that template.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::print_stderr)]
 async fn tdp_reconnects_after_bitcoind_restart() {
@@ -139,6 +141,17 @@ async fn tdp_reconnects_after_bitcoind_restart() {
         "expected a NewTemplate before the restart"
     );
 
+    let newest = |tdp: &TdpHandle| {
+        let snapshot = tdp.current_snapshot();
+        snapshot.new_template.expect("a template").template_id
+    };
+    let submit = |tdp: TdpHandle, id: u64| async move {
+        tdp.submit_solution(id, 0x2000_0000, 0, 0, vec![0; 64])
+            .await
+    };
+    let old_template = newest(&tdp);
+    let before = submit(tdp.clone(), old_template).await;
+
     node1.shutdown().await.expect("node1 shutdown");
 
     // Let the worker notice the dropped IPC and enter its reconnect loop.
@@ -152,6 +165,8 @@ async fn tdp_reconnects_after_bitcoind_restart() {
          a closed channel means the worker died instead of reconnecting"
     );
 
+    let while_away = submit(tdp.clone(), old_template).await;
+
     let node2 =
         RegtestNode::start_with(RegtestConfig::default().with_external_datadir(datadir.clone()))
             .await
@@ -164,6 +179,18 @@ async fn tdp_reconnects_after_bitcoind_restart() {
     // Covers reconnect backoff, node2's IBD exit and the template emit.
     let reconnected = drain_until_new_template(&mut rx, Duration::from_secs(40)).await;
 
+    let old_after_restart = submit(tdp.clone(), old_template).await;
+    // The snapshot is filled by a task of its own, after the broadcast.
+    let mut new_template = newest(&tdp);
+    for _ in 0..50 {
+        if new_template != old_template {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        new_template = newest(&tdp);
+    }
+    let new_after_restart = submit(tdp.clone(), new_template).await;
+
     // Clean up before asserting so a failed assert still tears down.
     tdp.shutdown().ok();
     node2.shutdown().await.ok();
@@ -174,6 +201,14 @@ async fn tdp_reconnects_after_bitcoind_restart() {
         "TDP worker must reconnect to the restarted bitcoin-node and emit a fresh \
          NewTemplate — without a pool restart"
     );
+    assert!(before.is_ok(), "control: the node is up, {before:?}");
+    for (when, result) in [("away", while_away), ("back", old_after_restart)] {
+        assert!(
+            matches!(result, Err(TdpError::TemplateGone { template_id }) if template_id == old_template),
+            "node {when}: {result:?}"
+        );
+    }
+    assert!(new_after_restart.is_ok(), "control: {new_after_restart:?}");
 }
 
 /// `true` once a `NewTemplate` arrives within `budget`.

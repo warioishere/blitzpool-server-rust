@@ -8,6 +8,7 @@
 
 mod assembler;
 mod config;
+mod connection;
 mod error;
 mod fanout;
 mod handle;

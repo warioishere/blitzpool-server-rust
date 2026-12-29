@@ -18,6 +18,14 @@ pub enum TdpError {
     #[error("TDP worker channel closed before message could be delivered")]
     WorkerChannelClosed,
 
+    /// The node only knows templates of the connection it issued them on, so a
+    /// block on this one cannot be submitted any more.
+    #[error(
+        "template {template_id} is from a bitcoin-core connection that has ended; the block \
+         cannot be submitted"
+    )]
+    TemplateGone { template_id: u64 },
+
     #[error("TDP worker has already been shut down")]
     AlreadyShutDown,
 }

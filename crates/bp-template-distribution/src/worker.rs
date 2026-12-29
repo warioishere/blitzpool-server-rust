@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use crate::config::{TdpCoinbaseConstraints, TdpConfig};
+use crate::connection::{Connection, LiveConnection};
 use crate::error::TdpError;
 use crate::message::{TdpRequest, TemplateUpdate};
 
@@ -41,6 +42,7 @@ pub(crate) fn spawn_worker(
     cancel: CancellationToken,
     submit_rx: mpsc::Receiver<TdpRequest>,
     templates_tx: broadcast::Sender<TemplateUpdate>,
+    live: LiveConnection,
 ) -> Result<std::thread::JoinHandle<()>, TdpError> {
     if !config.socket_path.exists() {
         return Err(TdpError::SocketPathNotFound(config.socket_path.clone()));
@@ -51,7 +53,7 @@ pub(crate) fn spawn_worker(
     let join = std::thread::Builder::new()
         .name("bp-tdp-worker".into())
         .spawn(move || {
-            run_thread(config, cancel, submit_rx, templates_tx, ready_tx);
+            run_thread(config, cancel, submit_rx, templates_tx, live, ready_tx);
         })
         .map_err(|e| TdpError::WorkerSpawn(e.to_string()))?;
 
@@ -69,6 +71,7 @@ fn run_thread(
     cancel: CancellationToken,
     submit_rx: mpsc::Receiver<TdpRequest>,
     templates_tx: broadcast::Sender<TemplateUpdate>,
+    live: LiveConnection,
     ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     let socket_path: PathBuf = config.socket_path.clone();
@@ -101,6 +104,7 @@ fn run_thread(
         // Signalled once, on the first connection outcome: a boot failure is
         // fatal, a later disconnect is recoverable and has nobody to tell.
         let mut ready_tx = Some(ready_tx);
+        let mut connection = Connection::FIRST;
 
         loop {
             if cancel.is_cancelled() {
@@ -176,20 +180,30 @@ fn run_thread(
                 continue;
             }
 
+            live.up(connection);
             let bridge_out_handle = {
                 let conn_cancel = conn_cancel.clone();
                 let templates_tx = templates_tx.clone();
-                tokio::task::spawn_local(bridge_out(from_tdp_rx, templates_tx, conn_cancel))
+                tokio::task::spawn_local(bridge_out(
+                    from_tdp_rx,
+                    templates_tx,
+                    connection,
+                    conn_cancel,
+                ))
             };
             let bridge_in_handle = {
                 let conn_cancel = conn_cancel.clone();
                 let into_tdp_tx = into_tdp_tx.clone();
-                tokio::task::spawn_local(bridge_in(
-                    submit_rx,
-                    into_tdp_tx,
-                    conn_cancel,
-                    coinbase_constraints.clone(),
-                ))
+                let live = live.clone();
+                let in_force = coinbase_constraints.clone();
+                // Down as soon as nothing is forwarded any more, which is
+                // before `run` below has wound up.
+                tokio::task::spawn_local(async move {
+                    let submit_rx =
+                        bridge_in(submit_rx, into_tdp_tx, connection, conn_cancel, in_force).await;
+                    live.down();
+                    submit_rx
+                })
             };
 
             if let Some(tx) = ready_tx.take() {
@@ -200,6 +214,7 @@ fn run_thread(
             let mut tdp = tdp;
             tdp.run().await;
 
+            connection = connection.next();
             conn_cancel.cancel();
             submit_rx = match bridge_in_handle.await {
                 Ok(rx) => rx,
@@ -256,6 +271,7 @@ fn constraints_message(constraints: TdpCoinbaseConstraints) -> TemplateDistribut
 async fn bridge_out(
     from_tdp_rx: AcReceiver<TemplateDistributionOwned>,
     templates_tx: broadcast::Sender<TemplateUpdate>,
+    connection: Connection,
     cancel: CancellationToken,
 ) {
     loop {
@@ -268,7 +284,7 @@ async fn bridge_out(
                 Ok(msg) => {
                     if let Some(update) = TemplateUpdate::from_upstream(&msg) {
                         // Without subscribers the template is simply dropped.
-                        let _ = templates_tx.send(update);
+                        let _ = templates_tx.send(connection.tagged(update));
                     } else {
                         debug!("bridge_out: dropping non-outbound payload variant");
                     }
@@ -288,11 +304,13 @@ async fn bridge_out(
 async fn bridge_in(
     mut submit_rx: mpsc::Receiver<TdpRequest>,
     into_tdp_tx: AcSender<TemplateDistributionOwned>,
+    connection: Connection,
     cancel: CancellationToken,
     in_force: Rc<Cell<TdpCoinbaseConstraints>>,
 ) -> mpsc::Receiver<TdpRequest> {
     loop {
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => {
                 debug!("bridge_in: cancellation triggered, exiting");
                 return submit_rx;
@@ -312,6 +330,10 @@ async fn bridge_in(
                             constraints_message(constraints)
                         }
                         TdpRequest::RequestTransactionData { template_id } => {
+                            let Some(template_id) = connection.node_id(template_id) else {
+                                debug!(template_id, "bridge_in: template of an ended connection");
+                                continue;
+                            };
                             TemplateDistributionOwned::RequestTransactionData(
                                 RequestTransactionData { template_id },
                             )
@@ -322,23 +344,34 @@ async fn bridge_in(
                             header_timestamp,
                             header_nonce,
                             coinbase_tx,
-                        } => match make_submit_solution(
-                            template_id,
-                            version,
-                            header_timestamp,
-                            header_nonce,
-                            coinbase_tx,
-                        ) {
-                            Ok(m) => m,
-                            Err(e) => {
+                        } => {
+                            // Queued just as its connection ended.
+                            let Some(node_id) = connection.node_id(template_id) else {
                                 error!(
-                                    error = %e,
                                     template_id,
-                                    "bridge_in: rejecting malformed SubmitSolution"
+                                    "bridge_in: the solved block's template is from an ended \
+                                     bitcoin-core connection — the block is lost"
                                 );
                                 continue;
+                            };
+                            match make_submit_solution(
+                                node_id,
+                                version,
+                                header_timestamp,
+                                header_nonce,
+                                coinbase_tx,
+                            ) {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    error!(
+                                        error = %e,
+                                        template_id,
+                                        "bridge_in: rejecting malformed SubmitSolution"
+                                    );
+                                    continue;
+                                }
                             }
-                        },
+                        }
                     };
 
                     if let Err(e) = into_tdp_tx.send(msg).await {
@@ -386,8 +419,14 @@ mod tests {
         let cancel = CancellationToken::new();
         let (_submit_tx, submit_rx) = mpsc::channel(1);
         let (templates_tx, _) = broadcast::channel::<TemplateUpdate>(4);
-        let err = spawn_worker(cfg, cancel, submit_rx, templates_tx)
-            .expect_err("non-existent socket should fail fast");
+        let err = spawn_worker(
+            cfg,
+            cancel,
+            submit_rx,
+            templates_tx,
+            LiveConnection::default(),
+        )
+        .expect_err("non-existent socket should fail fast");
         assert!(matches!(err, TdpError::SocketPathNotFound(_)));
     }
 
@@ -441,6 +480,7 @@ mod tests {
                 let bridge = tokio::task::spawn_local(bridge_in(
                     submit_rx,
                     into_tdp_tx,
+                    Connection::FIRST,
                     cancel.clone(),
                     in_force.clone(),
                 ));
@@ -464,6 +504,56 @@ mod tests {
         let kept = in_force.get();
         assert_eq!(kept.max_additional_size, 9_000, "not the boot value");
         assert_eq!(kept.max_additional_sigops, 4);
+    }
+
+    /// A block queued as its connection ended is not submitted under the
+    /// number the next connection gives another template.
+    #[tokio::test]
+    async fn a_solution_for_an_ended_connection_is_not_forwarded() {
+        let solution = |template_id| TdpRequest::SubmitSolution {
+            template_id,
+            version: 0,
+            header_timestamp: 0,
+            header_nonce: 0,
+            coinbase_tx: vec![0; 64],
+        };
+        let new_template = |id| {
+            TemplateUpdate::RequestTransactionDataError(
+                crate::message::RequestTransactionDataError {
+                    template_id: id,
+                    error_code: String::new(),
+                },
+            )
+        };
+        let pool_id = |connection: Connection| match connection.tagged(new_template(5)) {
+            TemplateUpdate::RequestTransactionDataError(e) => e.template_id,
+            _ => unreachable!(),
+        };
+        let now = Connection::FIRST.next();
+        let (submit_tx, submit_rx) = mpsc::channel(4);
+        let (into_tdp_tx, into_tdp_rx) = async_channel::unbounded();
+        let in_force = Rc::new(Cell::new(TdpCoinbaseConstraints::default()));
+        submit_tx
+            .send(solution(pool_id(Connection::FIRST)))
+            .await
+            .unwrap();
+        submit_tx.send(solution(pool_id(now))).await.unwrap();
+        drop(submit_tx);
+        bridge_in(
+            submit_rx,
+            into_tdp_tx,
+            now,
+            CancellationToken::new(),
+            in_force,
+        )
+        .await;
+        match into_tdp_rx.try_recv() {
+            Ok(TemplateDistributionOwned::SubmitSolution(s)) => {
+                assert_eq!(s.template_id, 5, "the node's own number");
+            }
+            other => panic!("the live connection's solution is forwarded, got {other:?}"),
+        }
+        assert!(into_tdp_rx.try_recv().is_err(), "the other one is not");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::config::{TdpCoinbaseConstraints, TdpConfig};
+use crate::connection::LiveConnection;
 use crate::error::TdpError;
 use crate::message::{apply_to_snapshot, TdpRequest, TemplateSnapshot, TemplateUpdate};
 use crate::worker::spawn_worker;
@@ -27,6 +28,7 @@ struct Inner {
     join: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Latest-known TDP state, kept current by an internal tap task.
     snapshot: Arc<Mutex<TemplateSnapshot>>,
+    live: LiveConnection,
 }
 
 impl TdpHandle {
@@ -68,7 +70,14 @@ impl TdpHandle {
             }
         });
 
-        let join = spawn_worker(config, cancel.clone(), submit_rx, templates_tx.clone())?;
+        let live = LiveConnection::default();
+        let join = spawn_worker(
+            config,
+            cancel.clone(),
+            submit_rx,
+            templates_tx.clone(),
+            live.clone(),
+        )?;
 
         Ok(Self {
             inner: Arc::new(Inner {
@@ -77,6 +86,7 @@ impl TdpHandle {
                 cancel,
                 join: Mutex::new(Some(join)),
                 snapshot,
+                live,
             }),
         })
     }
@@ -122,6 +132,10 @@ impl TdpHandle {
             .await
     }
 
+    /// Hand a solved block to bitcoin-core. `Err` means it did not get there:
+    /// the worker is gone, or the connection its template came from is, which
+    /// a restart of the node ends. `Ok` means it was queued for the live
+    /// connection, not that the node took it.
     pub async fn submit_solution(
         &self,
         template_id: u64,
@@ -130,6 +144,9 @@ impl TdpHandle {
         header_nonce: u32,
         coinbase_tx: Vec<u8>,
     ) -> Result<(), TdpError> {
+        if !self.inner.live.issued(template_id) {
+            return Err(TdpError::TemplateGone { template_id });
+        }
         self.submit(TdpRequest::SubmitSolution {
             template_id,
             version,
