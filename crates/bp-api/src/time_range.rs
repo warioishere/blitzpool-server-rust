@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -164,12 +165,8 @@ pub fn max_difficulty_slot_data(
 /// millisecond precision and a trailing `Z`
 /// (`"YYYY-MM-DDTHH:MM:SS.mmmZ"`).
 pub fn format_iso_ms(ms: i64) -> String {
-    use chrono::TimeZone;
-    let dt = chrono::Utc
-        .timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or_else(chrono::Utc::now);
-    dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    let at = Timestamp::from_millisecond(ms).unwrap_or_else(|_| Timestamp::now());
+    format!("{at:.3}")
 }
 
 /// Same as [`format_iso_ms`] but passes `None` through unchanged

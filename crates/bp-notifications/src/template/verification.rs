@@ -3,7 +3,7 @@
 //! Email-binding confirmation template — sent by the API's email
 //! controller when a new address↔email registration starts.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::content::EmailContent;
 use super::helpers::{
@@ -20,7 +20,7 @@ pub struct VerificationContext {
     /// Confirmation link with the verification token.
     pub verify_url: String,
     /// When the verification link expires.
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 const SUBJECT: &str = "Confirm your email address \u{2014} Blitz Pool";
@@ -91,13 +91,12 @@ fn render_text(ctx: &VerificationContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn ctx() -> VerificationContext {
         VerificationContext {
             address: "bc1qexampleaddress".to_string(),
             verify_url: "https://blitzpool.example/verify?token=abc&id=1".to_string(),
-            expires_at: Utc.with_ymd_and_hms(2026, 5, 16, 12, 34, 56).unwrap(),
+            expires_at: "2026-05-16T12:34:56Z".parse::<Timestamp>().unwrap(),
         }
     }
 

@@ -15,6 +15,7 @@ use bp_db::{
     find_pool_mode_hashrate_since,
 };
 use bp_mining_mode::MiningModeResult;
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::error::ApiError;
@@ -847,8 +848,8 @@ struct HealthChecks {
 }
 
 async fn health(State(state): State<SharedState>) -> Result<Json<HealthResponse>, ApiError> {
-    let now = chrono::Utc::now();
-    let uptime_ms = (now.timestamp_millis() - state.start_time.timestamp_millis()).max(0) as u64;
+    let now = Timestamp::now();
+    let uptime_ms = (now.as_millisecond() - state.start_time.as_millisecond()).max(0) as u64;
     let database = sqlx::query_scalar::<_, i32>("SELECT 1")
         .fetch_one(&state.pool)
         .await
@@ -867,8 +868,8 @@ async fn health(State(state): State<SharedState>) -> Result<Json<HealthResponse>
         let last_update_at = handle.current_snapshot().last_update_at;
         tdp_is_fresh(
             last_update_at,
-            state.start_time.timestamp_millis(),
-            now.timestamp_millis(),
+            state.start_time.as_millisecond(),
+            now.as_millisecond(),
             state.tdp_staleness_threshold_ms,
         )
     });
@@ -892,7 +893,7 @@ async fn health(State(state): State<SharedState>) -> Result<Json<HealthResponse>
             cache: cache_ok.map(|b| if b { "connected" } else { "disconnected" }),
             tdp: tdp_fresh.map(|fresh| if fresh { "connected" } else { "stale" }),
         },
-        timestamp: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        timestamp: format!("{now:.3}"),
     }))
 }
 
@@ -1351,7 +1352,7 @@ struct InfoResponse {
 
 /// The front's boot time, so a satellite restart leaves the uptime alone.
 /// Falls back to this process's own start when the key or Redis is missing.
-async fn pool_started_at(state: &crate::state::AppState) -> chrono::DateTime<chrono::Utc> {
+async fn pool_started_at(state: &crate::state::AppState) -> Timestamp {
     let Some(mut conn) = state.redis.clone() else {
         return state.start_time;
     };
@@ -1424,9 +1425,7 @@ async fn info(State(state): State<SharedState>) -> Result<JsonBytes, ApiError> {
                             best_difficulty_user_agent: s.best_difficulty_user_agent,
                         })
                         .collect(),
-                    uptime: pool_started_at(&s)
-                        .await
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    uptime: format!("{:.3}", pool_started_at(&s).await),
                 })
             },
         )
@@ -1611,8 +1610,8 @@ mod tests {
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .expect("lazy pool");
         let mut state = crate::state::AppState::new(pool, "0.0.0");
-        let api_start = chrono::DateTime::from_timestamp_millis(1_790_000_500_000).unwrap();
-        let front_start = chrono::DateTime::from_timestamp_millis(1_790_000_000_000).unwrap();
+        let api_start = Timestamp::from_millisecond(1_790_000_500_000).unwrap();
+        let front_start = Timestamp::from_millisecond(1_790_000_000_000).unwrap();
         state.start_time = api_start;
 
         assert_eq!(pool_started_at(&state).await, api_start, "no Redis handle");

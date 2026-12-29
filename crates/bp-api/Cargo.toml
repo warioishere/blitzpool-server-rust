@@ -56,8 +56,8 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 subtle = { workspace = true }
 
-# UTC slot-label formatting for chart endpoints (time_range util).
-chrono = { workspace = true }
+# UTC timestamps in responses.
+jiff = { workspace = true }
 
 # Per-endpoint response cache. moka gives us an async cache with
 # per-entry TTL + LRU eviction; values are stored as `Bytes`

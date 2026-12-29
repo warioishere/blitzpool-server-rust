@@ -14,8 +14,7 @@ use bp_db::{
     bulk_insert_pplns_payout_history, find_pplns_balances_with_open_balance,
     update_pplns_balance_sats_if_unchanged, DbError, PayoutHistoryInsert, PplnsBalanceRow,
 };
-use chrono::DateTime;
-use chrono::Utc;
+use jiff::Timestamp;
 use sqlx::PgPool;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -73,7 +72,7 @@ impl<C: Clock> DustSweepRunner<C> {
 
     pub async fn sweep(&self) -> Result<SweepStats, SweepError> {
         let now = self.clock.now();
-        let now_ms = now.timestamp_millis();
+        let now_ms = now.as_millisecond();
 
         let candidates = find_pplns_balances_with_open_balance(&self.pool).await?;
         self.sweep_pairs(candidates, now_ms, now).await
@@ -84,7 +83,7 @@ impl<C: Clock> DustSweepRunner<C> {
         &self,
         candidates: Vec<PplnsBalanceRow>,
         now_ms: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<SweepStats, SweepError> {
         let (mut credits, mut debits): (Vec<PplnsBalanceRow>, Vec<PplnsBalanceRow>) = candidates
             .into_iter()
@@ -278,7 +277,7 @@ pub fn spawn_daily_task<C: Clock>(
         loop {
             let now = runner.clock.now();
             let next = next_3am_utc(now);
-            let wait = (next - now).to_std().unwrap_or(Duration::from_secs(60));
+            let wait = Duration::try_from(next - now).unwrap_or(Duration::from_secs(60));
 
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {

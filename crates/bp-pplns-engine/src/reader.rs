@@ -6,7 +6,6 @@
 
 use bp_common::AddressId;
 use bp_db::find_pplns_balance;
-use chrono::Utc;
 
 use crate::engine::{EngineError, PplnsEngine};
 
@@ -208,7 +207,7 @@ pub struct LedgerSummary {
 impl ReaderView<'_> {
     pub async fn ledger_summary(&self) -> Result<LedgerSummary, EngineError> {
         let cfg = self.engine.config();
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         let cutoff_ms = crate::config::abandoned_cutoff_ms(now_ms, cfg.abandoned_balance_days);
 
         // Aggregated in SQL so no balance rows are fetched however many

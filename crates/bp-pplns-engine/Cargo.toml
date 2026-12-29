@@ -42,7 +42,7 @@ redis = { workspace = true }
 sqlx = { workspace = true }
 
 # Date/time — only for the daily 03:00 UTC sweep cron's `next_3am_utc` math.
-chrono = { workspace = true }
+jiff = { workspace = true }
 
 # Observability + errors
 tracing = { workspace = true }

@@ -128,13 +128,7 @@ async fn the_admin_resets_the_round_once_per_cooldown() {
     // Straight into the window: the engine keeps the mode it looked up above.
     engine
         .round()
-        .record_share_windowed(
-            None,
-            &id.to_string(),
-            MINER,
-            50.0,
-            chrono::Utc::now().timestamp_millis(),
-        )
+        .record_share_windowed(None, &id.to_string(), MINER, 50.0, bp_common::now_ms())
         .await
         .expect("window share");
     assert_eq!(

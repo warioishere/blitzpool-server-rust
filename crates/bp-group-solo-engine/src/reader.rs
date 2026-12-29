@@ -38,7 +38,7 @@ impl ReaderView<'_> {
             Some(g) => crate::engine::group_mode_from_row(&g),
             None => (PayoutMode::Prop, 0),
         };
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         let stats = self
             .engine
             .round()
@@ -85,7 +85,7 @@ impl ReaderView<'_> {
                 });
             }
         }
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         let buckets = self
             .engine
             .round()

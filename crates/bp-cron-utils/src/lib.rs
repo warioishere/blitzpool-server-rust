@@ -5,50 +5,51 @@
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
 // ── Clock abstraction ──────────────────────────────────────────────
 
-/// Time source returning `chrono::DateTime<Utc>`, unlike the epoch-ms
+/// Time source returning a [`Timestamp`], unlike the epoch-ms
 /// `bp-vardiff::Clock`, because cron scheduling is calendar-aligned.
 pub trait Clock: Send + Sync + 'static {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 #[derive(Clone, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 }
 
 /// Manually stepped clock; clones share one time.
 #[derive(Clone)]
 pub struct TestClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
+    now: Arc<Mutex<Timestamp>>,
 }
 
 impl TestClock {
-    pub fn new(at: DateTime<Utc>) -> Self {
+    pub fn new(at: Timestamp) -> Self {
         Self {
             now: Arc::new(Mutex::new(at)),
         }
     }
 
-    pub fn set(&self, at: DateTime<Utc>) {
+    pub fn set(&self, at: Timestamp) {
         *self.now.lock().expect("test clock poisoned") = at;
     }
 
-    pub fn advance(&self, delta: chrono::Duration) {
+    pub fn advance(&self, delta: SignedDuration) {
         let mut now = self.now.lock().expect("test clock poisoned");
         *now += delta;
     }
 }
 
 impl Clock for TestClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.now.lock().expect("test clock poisoned")
     }
 }
@@ -57,16 +58,29 @@ impl Clock for TestClock {
 
 /// The next 03:00 UTC strictly after `now`; at exactly 03:00 it returns
 /// tomorrow's, so a loop cannot re-fire on clock jitter.
-pub fn next_3am_utc(now: DateTime<Utc>) -> DateTime<Utc> {
-    let today = NaiveDate::from_ymd_opt(now.year(), now.month(), now.day())
-        .expect("naive-date from valid year/month/day");
-    let three_am = NaiveTime::from_hms_opt(3, 0, 0).expect("3am is a valid time");
-    let today_3am = Utc.from_utc_datetime(&NaiveDateTime::new(today, three_am));
+pub fn next_3am_utc(now: Timestamp) -> Timestamp {
+    let today = now.to_zoned_datetime(TimeZone::UTC).date();
+    let today_3am = today
+        .at(3, 0, 0, 0)
+        .to_zoned_datetime(TimeZone::UTC)
+        .expect("today's 03:00 UTC is in range")
+        .timestamp();
     if today_3am > now {
         today_3am
     } else {
-        today_3am + chrono::Duration::days(1)
+        today_3am + SignedDuration::from_hours(24)
     }
+}
+
+// ── parse_timezone ─────────────────────────────────────────────────
+
+/// The IANA zone of this name, in its canonical spelling, from the database
+/// compiled in. `None` for `Etc/Unknown`, which is no IANA zone but which jiff
+/// accepts and treats as UTC.
+pub fn parse_timezone(name: &str) -> Option<TimeZone> {
+    TimeZone::get(name)
+        .ok()
+        .filter(|tz| tz.iana_name() == Some(name))
 }
 
 // ── BlockHeightGen ─────────────────────────────────────────────────
@@ -87,8 +101,8 @@ impl BlockHeightGen {
 
     /// Next synthetic `blockHeight`; a re-call within the same second steps
     /// back from the previous value to stay unique.
-    pub fn next(&self, now: DateTime<Utc>) -> i32 {
-        let candidate = -(now.timestamp() as i32);
+    pub fn next(&self, now: Timestamp) -> i32 {
+        let candidate = -(now.as_second() as i32);
         let mut last = self.last.lock().expect("block-height-gen poisoned");
         let next = match *last {
             Some(prev) if candidate >= prev => prev - 1,
@@ -102,11 +116,23 @@ impl BlockHeightGen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
-    fn at(year: i32, month: u32, day: u32, hour: u32, min: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(year, month, day, hour, min, 0)
+    fn at(year: i16, month: i8, day: i8, hour: i8, min: i8) -> Timestamp {
+        jiff::civil::date(year, month, day)
+            .at(hour, min, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn a_timezone_needs_its_exact_name() {
+        for name in ["Europe/Zurich", "UTC", "America/Vancouver"] {
+            assert!(parse_timezone(name).is_some(), "{name}");
+        }
+        for name in ["europe/zurich", "Mars/Olympus", "Etc/Unknown", "+02:00", ""] {
+            assert!(parse_timezone(name).is_none(), "{name}");
+        }
     }
 
     #[test]
@@ -122,7 +148,7 @@ mod tests {
     #[test]
     fn test_clock_advance_works() {
         let c = TestClock::new(at(2026, 5, 16, 12, 0));
-        c.advance(chrono::Duration::hours(5));
+        c.advance(SignedDuration::from_hours(5));
         assert_eq!(c.now(), at(2026, 5, 16, 17, 0));
     }
 
@@ -163,7 +189,7 @@ mod tests {
         let gen = BlockHeightGen::new();
         let now = at(2026, 5, 16, 3, 0);
         let h = gen.next(now);
-        assert_eq!(h, -(now.timestamp() as i32));
+        assert_eq!(h, -(now.as_second() as i32));
     }
 
     #[test]
@@ -181,10 +207,10 @@ mod tests {
     fn block_height_advances_when_clock_advances() {
         let gen = BlockHeightGen::new();
         let t1 = at(2026, 5, 16, 3, 0);
-        let t2 = t1 + chrono::Duration::seconds(5);
+        let t2 = t1 + SignedDuration::from_secs(5);
         let h1 = gen.next(t1);
         let h2 = gen.next(t2);
         assert!(h2 < h1);
-        assert_eq!(h2, -(t2.timestamp() as i32));
+        assert_eq!(h2, -(t2.as_second() as i32));
     }
 }

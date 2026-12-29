@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bp_common::{AddressId, Sats};
 use bp_pplns_engine::ledger::PayoutRowType;
 use bp_pplns_engine::sweep::{DustSweepRunner, SweepStats, TestClock};
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
@@ -90,9 +90,13 @@ async fn wipe_all_test_state(pool: &PgPool) {
         .await;
 }
 
-fn clock_at(year: i32, month: u32, day: u32) -> Arc<TestClock> {
+fn clock_at(year: i16, month: i8, day: i8) -> Arc<TestClock> {
     Arc::new(TestClock::new(
-        Utc.with_ymd_and_hms(year, month, day, 12, 0, 0).unwrap(),
+        jiff::civil::date(year, month, day)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp(),
     ))
 }
 
@@ -109,10 +113,10 @@ async fn sweep_exact_pair_zeroes_both_balance_rows() {
     let prefix = "test_sweep_exact_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     seed_balance(&pool, &format!("{prefix}credit"), 5_000, Some(stale_ts)).await;
     seed_balance(&pool, &format!("{prefix}debit"), -5_000, Some(stale_ts)).await;
 
@@ -167,10 +171,10 @@ async fn sweep_unequal_amounts_keeps_remainder_side() {
     let prefix = "test_sweep_partial_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     seed_balance(&pool, &format!("{prefix}credit"), 8_000, Some(stale_ts)).await;
     seed_balance(&pool, &format!("{prefix}debit"), -3_000, Some(stale_ts)).await;
 
@@ -214,10 +218,10 @@ async fn sweep_multi_pair_preserves_ledger_symmetry() {
     let prefix = "test_sweep_symmetry_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     // Σ = 0 before; leaves a 1k credit and a 1k debit remainder.
     seed_balance(&pool, &format!("{prefix}c1"), 10_000, Some(stale_ts)).await;
@@ -261,14 +265,14 @@ async fn an_abandoned_credit_pairs_against_an_active_debit() {
     let prefix = "test_sweep_active_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
-    let active_ts = Utc
-        .with_ymd_and_hms(2026, 5, 15, 0, 0, 0)
+        .as_millisecond();
+    let active_ts = "2026-05-15T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     seed_balance(&pool, &format!("{prefix}credit"), 5_000, Some(stale_ts)).await;
     seed_balance(&pool, &format!("{prefix}active"), -5_000, Some(active_ts)).await; // 1d old
@@ -301,14 +305,14 @@ async fn an_active_credit_is_not_swept_even_with_an_abandoned_debit() {
     let prefix = "test_sweep_activecredit_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
-    let active_ts = Utc
-        .with_ymd_and_hms(2026, 5, 15, 0, 0, 0)
+        .as_millisecond();
+    let active_ts = "2026-05-15T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     seed_balance(&pool, &format!("{prefix}credit"), 5_000, Some(active_ts)).await;
     seed_balance(&pool, &format!("{prefix}debit"), -5_000, Some(stale_ts)).await;
@@ -413,10 +417,10 @@ async fn sweep_running_twice_is_safe() {
     let prefix = "test_sweep_replay_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     seed_balance(&pool, &format!("{prefix}credit"), 5_000, Some(stale_ts)).await;
     seed_balance(&pool, &format!("{prefix}debit"), -5_000, Some(stale_ts)).await;
 
@@ -454,10 +458,10 @@ async fn sweep_works_with_typed_address_id() {
     let prefix = "test_sweep_addrid_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     let long_addr = format!("{prefix}{}", "a".repeat(40));
     let _id = AddressId::new(long_addr.clone()).expect("address fits");
@@ -492,8 +496,8 @@ async fn a_balance_that_moved_since_the_run_started_is_not_overwritten() {
     let debit = format!("{PREFIX}debit");
     cleanup(&pool, PREFIX).await;
 
-    let now = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
-    let stale = now.timestamp_millis() - 200 * 86_400_000;
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let stale = now.as_millisecond() - 200 * 86_400_000;
     seed_balance(&pool, &credit, 10_000, Some(stale)).await;
     seed_balance(&pool, &debit, -10_000, Some(stale)).await;
 
@@ -545,7 +549,7 @@ async fn sweep_pairs_with_stale_credit(
     pool: &PgPool,
     credit: &str,
     _debit: &str,
-    now: chrono::DateTime<Utc>,
+    now: Timestamp,
 ) -> SweepStats {
     let candidates = bp_db::find_pplns_balances_with_open_balance(pool)
         .await
@@ -556,7 +560,7 @@ async fn sweep_pairs_with_stale_credit(
         .await
         .expect("move the balance");
     runner
-        .sweep_pairs(candidates, now.timestamp_millis(), now)
+        .sweep_pairs(candidates, now.as_millisecond(), now)
         .await
         .expect("sweep run")
 }
@@ -582,14 +586,14 @@ async fn a_cancelled_pair_keeps_each_sides_lifetime_payout() {
     let prefix = "test_sweep_lifetime_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
-    let active_ts = Utc
-        .with_ymd_and_hms(2026, 5, 15, 0, 0, 0)
+        .as_millisecond();
+    let active_ts = "2026-05-15T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     seed_balance_with_paid(
         &pool,
@@ -653,14 +657,14 @@ async fn an_abandoned_debit_is_settled_before_an_active_one() {
     let prefix = "test_sweep_order_";
     cleanup(&pool, prefix).await;
 
-    let stale_ts = Utc
-        .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+    let stale_ts = "2026-01-01T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
-    let active_ts = Utc
-        .with_ymd_and_hms(2026, 5, 15, 0, 0, 0)
+        .as_millisecond();
+    let active_ts = "2026-05-15T00:00:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
 
     // The active debit is the LARGER one, so magnitude alone would take it first.
     seed_balance(&pool, &format!("{prefix}credit"), 5_000, Some(stale_ts)).await;

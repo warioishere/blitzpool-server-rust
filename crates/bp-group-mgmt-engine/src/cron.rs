@@ -33,7 +33,7 @@ pub fn spawn_invitation_expiry_cron<C: Clock + Send + Sync + 'static>(
                     if *rx.borrow() { break; }
                 }
                 _ = ticker.tick() => {
-                    let now = clock.now().timestamp_millis();
+                    let now = clock.now().as_millisecond();
                     match bp_db::expire_pending_pplns_group_invitations(&pool, now).await {
                         Ok(0) => {},
                         Ok(n) => info!(target: "bp_group_mgmt_engine::cron",
@@ -66,7 +66,7 @@ pub fn spawn_join_request_expiry_cron<C: Clock + Send + Sync + 'static>(
                     if *rx.borrow() { break; }
                 }
                 _ = ticker.tick() => {
-                    let cutoff = clock.now().timestamp_millis()
+                    let cutoff = clock.now().as_millisecond()
                         - JOIN_REQUEST_PENDING_EXPIRY_DAYS as i64 * MS_PER_DAY;
                     match bp_db::expire_pending_pplns_group_join_requests(&pool, cutoff).await {
                         Ok(0) => {},
@@ -84,13 +84,13 @@ pub fn spawn_join_request_expiry_cron<C: Clock + Send + Sync + 'static>(
 
 /// Run the invitation-expire sweep once; returns the affected-row count.
 pub async fn expire_invitations_once(pool: &PgPool) -> Result<u64, bp_db::DbError> {
-    let now = SystemClock.now().timestamp_millis();
+    let now = SystemClock.now().as_millisecond();
     bp_db::expire_pending_pplns_group_invitations(pool, now).await
 }
 
 /// Run the join-request-expire sweep once; returns the affected-row count.
 pub async fn expire_join_requests_once(pool: &PgPool) -> Result<u64, bp_db::DbError> {
     let cutoff =
-        SystemClock.now().timestamp_millis() - JOIN_REQUEST_PENDING_EXPIRY_DAYS as i64 * MS_PER_DAY;
+        SystemClock.now().as_millisecond() - JOIN_REQUEST_PENDING_EXPIRY_DAYS as i64 * MS_PER_DAY;
     bp_db::expire_pending_pplns_group_join_requests(pool, cutoff).await
 }

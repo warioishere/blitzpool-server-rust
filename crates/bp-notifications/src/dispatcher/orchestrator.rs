@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use bp_common::{short_address, AddressId, MiningMode};
 use bp_db::{
@@ -12,8 +12,9 @@ use bp_db::{
     update_push_subscription_last_notification, DbError, NtfySubscriptionRow, PushSubscriptionRow,
     PushType, TelegramSubscriptionRow,
 };
-use chrono::{DateTime, Utc};
 use futures::future::join_all;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use sqlx::PgPool;
 use tracing::{debug, info, warn};
 
@@ -34,7 +35,8 @@ use crate::template::{render_join_request_admin, JoinRequestAdminContext};
 use super::device_gate::{DeviceAggregate, DeviceNotice, DevicePartial};
 
 /// Timezone device-status timestamps are rendered in.
-const DEVICE_TIMEZONE: chrono_tz::Tz = chrono_tz::Europe::Zurich;
+static DEVICE_TIMEZONE: LazyLock<TimeZone> =
+    LazyLock::new(|| TimeZone::get("Europe/Zurich").expect("in the compiled-in database"));
 
 /// Engine-side description of a worker connect / disconnect event. The
 /// dispatcher converts this to per-language text and routes to whichever
@@ -46,7 +48,7 @@ pub struct DeviceStatusEvent {
     pub user_agent: Option<String>,
     pub is_online: bool,
     pub is_returning: bool,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// Someone asked to join a Team; the notice goes to the Team's admin.
@@ -513,7 +515,7 @@ impl NotificationDispatcher {
     async fn notify_device(
         &self,
         address: &AddressId,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
         labels: (&'static str, &'static str),
         render: DeviceRender,
         fcm_payload: impl FnOnce() -> PushPayload,
@@ -548,7 +550,7 @@ impl NotificationDispatcher {
                 tasks.push(Box::pin(async move {
                     // One topic per address, so no address suffix.
                     let lang = Language::parse(&sub.language);
-                    let time_str = format_device_time(DEVICE_TIMEZONE, timestamp, lang);
+                    let time_str = format_device_time(&DEVICE_TIMEZONE, timestamp, lang);
                     let text = render(lang, &time_str, None);
                     log_adapter_send(
                         ntfy_label,
@@ -925,7 +927,7 @@ async fn send_telegram_device(
     pool: PgPool,
     chat_languages: ChatLanguages,
     address: AddressId,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     subs: Vec<TelegramSubscriptionRow>,
     label: &'static str,
     render: DeviceRender,
@@ -936,7 +938,7 @@ async fn send_telegram_device(
     let tasks = subs.into_iter().map(|sub| async move {
         let lang = chat_languages.get(sub.telegram_chat_id).await;
         let chat_count = count_chat_subscriptions(pool, sub.telegram_chat_id).await;
-        let time_str = format_device_time(DEVICE_TIMEZONE, timestamp, lang);
+        let time_str = format_device_time(&DEVICE_TIMEZONE, timestamp, lang);
         let suffix = (chat_count > 1).then(|| match lang {
             Language::De => format!(" – Adresse {}", html::addr(fmt_addr)),
             Language::En => format!(" – address {}", html::addr(fmt_addr)),
@@ -959,7 +961,10 @@ async fn send_telegram_device(
 /// `online` nor `offline`, because the worker is neither gone nor unchanged;
 /// the keys shipped clients read are all present, the counts added alongside.
 fn device_partial_fcm_payload(partial: &DevicePartial) -> PushPayload {
-    let time_str = partial.timestamp.format("%m/%d/%y, %-I:%M %p").to_string();
+    let time_str = partial
+        .timestamp
+        .strftime("%m/%d/%y, %-I:%M %p")
+        .to_string();
     let text = DevicePartialText::build(&DevicePartialArgs {
         language: Language::En,
         time_formatted: &time_str,
@@ -993,7 +998,7 @@ fn device_partial_fcm_payload(partial: &DevicePartial) -> PushPayload {
             ("before".into(), partial.before.to_string()),
             (
                 "timestamp".into(),
-                partial.timestamp.timestamp_millis().to_string(),
+                partial.timestamp.as_millisecond().to_string(),
             ),
         ],
     }
@@ -1001,7 +1006,10 @@ fn device_partial_fcm_payload(partial: &DevicePartial) -> PushPayload {
 
 /// UnifiedPush counterpart — same `title|body|` shape as the others.
 fn device_partial_unified_payload(partial: &DevicePartial) -> PushPayload {
-    let time_str = partial.timestamp.format("%m/%d/%y, %-I:%M %p").to_string();
+    let time_str = partial
+        .timestamp
+        .strftime("%m/%d/%y, %-I:%M %p")
+        .to_string();
     let text = DevicePartialText::build(&DevicePartialArgs {
         language: Language::En,
         time_formatted: &time_str,
@@ -1024,7 +1032,7 @@ fn device_partial_unified_payload(partial: &DevicePartial) -> PushPayload {
 /// merges `extras` verbatim: clients must not see a missing key just because
 /// several workers moved at once. `mixed` only when the batch moved both ways.
 fn device_aggregate_fcm_payload(agg: &DeviceAggregate) -> PushPayload {
-    let time_str = agg.timestamp.format("%m/%d/%y, %-I:%M %p").to_string();
+    let time_str = agg.timestamp.strftime("%m/%d/%y, %-I:%M %p").to_string();
     let text = DeviceAggregateText::build(&DeviceAggregateArgs {
         language: Language::En,
         time_formatted: &time_str,
@@ -1063,7 +1071,7 @@ fn device_aggregate_fcm_payload(agg: &DeviceAggregate) -> PushPayload {
             ("cameOnline".into(), online.to_string()),
             (
                 "timestamp".into(),
-                agg.timestamp.timestamp_millis().to_string(),
+                agg.timestamp.as_millisecond().to_string(),
             ),
         ],
     }
@@ -1072,7 +1080,7 @@ fn device_aggregate_fcm_payload(agg: &DeviceAggregate) -> PushPayload {
 /// UnifiedPush counterpart; leaves the trailing `tag` field empty like the
 /// single-event path, the `title|body|` shape existing clients parse.
 fn device_aggregate_unified_payload(agg: &DeviceAggregate) -> PushPayload {
-    let time_str = agg.timestamp.format("%m/%d/%y, %-I:%M %p").to_string();
+    let time_str = agg.timestamp.strftime("%m/%d/%y, %-I:%M %p").to_string();
     let text = DeviceAggregateText::build(&DeviceAggregateArgs {
         language: Language::En,
         time_formatted: &time_str,
@@ -1177,7 +1185,7 @@ fn device_status_fcm_payload(event: &DeviceStatusEvent) -> PushPayload {
             ("userAgent".into(), agent),
             (
                 "timestamp".into(),
-                event.timestamp.timestamp_millis().to_string(),
+                event.timestamp.as_millisecond().to_string(),
             ),
         ],
     }
@@ -1190,7 +1198,7 @@ fn device_status_fcm_payload(event: &DeviceStatusEvent) -> PushPayload {
 fn device_status_title_body(event: &DeviceStatusEvent) -> (&'static str, String) {
     let worker = event.worker_name.as_deref().unwrap_or("Unknown");
     let agent = event.user_agent.as_deref().unwrap_or("Unknown");
-    let time_str = event.timestamp.format("%m/%d/%y, %-I:%M %p").to_string();
+    let time_str = event.timestamp.strftime("%m/%d/%y, %-I:%M %p").to_string();
     let title = if event.is_online {
         if event.is_returning {
             "Device Back Online"
@@ -1429,7 +1437,7 @@ async fn soft_delete_push(pool: &PgPool, address: &AddressId, endpoint: &str) {
 }
 
 async fn bump_last_notification(pool: &PgPool, id: i32) {
-    let now = Utc::now().timestamp_millis();
+    let now = bp_common::now_ms();
     if let Err(e) = update_push_subscription_last_notification(pool, id, now).await {
         warn!(target: "bp_notifications::dispatcher", error = %e, id, "bump lastNotificationAt");
     }
@@ -1642,7 +1650,7 @@ mod tests {
                     user_agent: Some("cgminer".to_string()),
                     is_online: false,
                     is_returning: false,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                 })
                 .await;
         }
@@ -1691,7 +1699,7 @@ mod tests {
                 .unwrap();
         };
         cleanup().await;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         let team = uuid::Uuid::new_v4();
         bp_db::insert_pplns_group(
             &pool,
@@ -1876,7 +1884,7 @@ mod tests {
             user_agent: Some("bitaxe".to_string()),
             is_online,
             is_returning,
-            timestamp: DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("timestamp"),
+            timestamp: Timestamp::from_second(1_700_000_000).expect("timestamp"),
         }
     }
 
@@ -1892,7 +1900,7 @@ mod tests {
             came_back: back.iter().map(|s| (*s).to_string()).collect(),
             first_seen: fresh.iter().map(|s| (*s).to_string()).collect(),
             reduced: Vec::new(),
-            timestamp: DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("timestamp"),
+            timestamp: Timestamp::from_second(1_700_000_000).expect("timestamp"),
         }
     }
 

@@ -367,7 +367,7 @@ mod tests {
         };
         let front = spawn(front_redis.clone()).await.expect("front engine");
         let payout = spawn(front_redis).await.expect("payout engine");
-        let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+        let now_ms = bp_common::now_ms() as u64;
         payout
             .record_share(None, &first, 100.0, now_ms)
             .await

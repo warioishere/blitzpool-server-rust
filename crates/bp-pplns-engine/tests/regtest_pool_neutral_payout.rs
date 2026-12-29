@@ -104,7 +104,7 @@ async fn withheld_miner_is_funded_by_the_other_miners_not_by_the_pool() {
     )
     .await
     .expect("PplnsEngine::spawn");
-    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let now_ms = bp_common::now_ms() as u64;
     for (addr, weight) in [
         (&addr_alice, SHARES_ALICE),
         (&addr_bob, SHARES_BOB),

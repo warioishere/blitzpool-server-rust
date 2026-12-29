@@ -5,7 +5,8 @@
 //! One de/en formatter shared by the Telegram, ntfy and push paths; the
 //! dispatcher pipes the result into whichever adapter is used.
 
-use chrono::{DateTime, Utc};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 use super::html::{bold, esc};
 use super::Language;
@@ -288,15 +289,11 @@ fn join_names(names: &[String], language: Language) -> String {
 
 /// Format a UTC instant in the deployment timezone as a short date + time:
 /// `"01.05.26, 14:30"` for `de`, `"5/1/26, 2:30 PM"` for `en`.
-pub fn format_device_time(
-    tz: chrono_tz::Tz,
-    event_utc: DateTime<Utc>,
-    language: Language,
-) -> String {
-    let local = event_utc.with_timezone(&tz);
+pub fn format_device_time(tz: &TimeZone, event: Timestamp, language: Language) -> String {
+    let local = event.to_zoned_datetime(tz.clone());
     match language {
-        Language::De => local.format("%d.%m.%y, %H:%M").to_string(),
-        Language::En => local.format("%-m/%-d/%y, %-I:%M %p").to_string(),
+        Language::De => local.strftime("%d.%m.%y, %H:%M").to_string(),
+        Language::En => local.strftime("%-m/%-d/%y, %-I:%M %p").to_string(),
     }
 }
 
@@ -310,7 +307,6 @@ mod tests {
         assert!(is_valid_telegram_html(html), "{html}");
         to_plain(html)
     }
-    use chrono::TimeZone;
 
     fn args_base<'a>(time: &'a str) -> DeviceStatusArgs<'a> {
         DeviceStatusArgs {
@@ -387,21 +383,21 @@ mod tests {
     #[test]
     fn format_device_time_de_short_format() {
         // 2026-05-01 12:30:00 UTC, Europe/Zurich (UTC+2 in May) → 14:30.
-        let utc = Utc.with_ymd_and_hms(2026, 5, 1, 12, 30, 0).unwrap();
-        let zurich: chrono_tz::Tz = "Europe/Zurich".parse().unwrap();
+        let utc = "2026-05-01T12:30:00Z".parse::<Timestamp>().unwrap();
+        let zurich = TimeZone::get("Europe/Zurich").unwrap();
         assert_eq!(
-            format_device_time(zurich, utc, Language::De),
+            format_device_time(&zurich, utc, Language::De),
             "01.05.26, 14:30"
         );
     }
 
     #[test]
     fn format_device_time_en_uses_12h_clock() {
-        let utc = Utc.with_ymd_and_hms(2026, 5, 1, 12, 30, 0).unwrap();
-        let zurich: chrono_tz::Tz = "Europe/Zurich".parse().unwrap();
+        let utc = "2026-05-01T12:30:00Z".parse::<Timestamp>().unwrap();
+        let zurich = TimeZone::get("Europe/Zurich").unwrap();
         // 14:30 Zurich → 2:30 PM.
         assert_eq!(
-            format_device_time(zurich, utc, Language::En),
+            format_device_time(&zurich, utc, Language::En),
             "5/1/26, 2:30 PM"
         );
     }

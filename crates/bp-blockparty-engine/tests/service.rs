@@ -546,7 +546,7 @@ async fn dissolve_blocked_during_active_cooldown() {
 
     // Spoof last_share_at to >7d ago — dissolve must succeed.
     let long_ago = bp_blockparty::DISSOLVE_COOLDOWN_MS + 1_000;
-    let cutoff = chrono::Utc::now().timestamp_millis() - long_ago;
+    let cutoff = bp_common::now_ms() - long_ago;
     sqlx::query(r#"UPDATE blockparty_group SET "lastShareAt" = $2 WHERE id = $1"#)
         .bind(create.group.id)
         .bind(cutoff)

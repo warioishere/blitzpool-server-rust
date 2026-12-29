@@ -275,7 +275,7 @@ impl PplnsEngine {
         // in the writing transaction, or a dust sweep committing in between is
         // undone; the settlement lock covers what `FOR UPDATE` cannot, the rows
         // a concurrent settlement is about to create.
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         let addresses = Self::addresses_to_settle(&snapshot, actual);
 
         let mut tx = self.inner.pool.begin().await.map_err(LedgerError::from)?;

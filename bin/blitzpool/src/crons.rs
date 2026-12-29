@@ -18,7 +18,6 @@ use bp_notifications::cron::hourly_stats::spawn_hourly_stats_cron;
 use bp_notifications::cron::network_difficulty::spawn_network_difficulty_cron;
 use bp_notifications::cron::team_best::spawn_team_best_cron;
 use bp_notifications::dispatcher::NotificationDispatcher;
-use chrono::Utc;
 use sqlx::PgPool;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -337,7 +336,7 @@ fn spawn_kill_dead_clients_loop(
                 }
                 _ = ticker.tick() => {
                     let cutoff_ms =
-                        Utc::now().timestamp_millis() - STALE_CLIENT_CUTOFF.as_millis() as i64;
+                        bp_common::now_ms() - STALE_CLIENT_CUTOFF.as_millis() as i64;
                     match sweep_dead_sessions_once(&pool, &redis, cutoff_ms, &mut strikes).await {
                         Ok(o) if o.is_quiet() => {}
                         Ok(o) => info!(
@@ -472,7 +471,7 @@ async fn sweep_repair_half(
     pool: &PgPool,
     redis: &redis::aio::ConnectionManager,
 ) -> Result<u64, String> {
-    let since_ms = Utc::now().timestamp_millis() - REVIVE_LOOKBACK.as_millis() as i64;
+    let since_ms = bp_common::now_ms() - REVIVE_LOOKBACK.as_millis() as i64;
     let deleted = bp_db::find_recently_deleted_sessions(pool, since_ms)
         .await
         .map_err(|e| format!("deleted rows: {e}"))?;
@@ -546,7 +545,7 @@ pub(crate) fn spawn_old_stats_cleanup(pool: PgPool, cancel: CancellationToken) -
                     break;
                 }
                 _ = ticker.tick() => {
-                    let now = Utc::now().timestamp_millis();
+                    let now = bp_common::now_ms();
                     let stats_cutoff = now - STATS_RETENTION.as_millis() as i64;
                     let pool_cutoff = now - POOL_BREAKDOWN_RETENTION.as_millis() as i64;
                     let client_cutoff = now - CLIENT_HARD_DELETE_RETENTION.as_millis() as i64;
@@ -612,7 +611,7 @@ fn spawn_stale_push_cleanup(pool: PgPool, cancel: CancellationToken) -> JoinHand
                     break;
                 }
                 _ = ticker.tick() => {
-                    let cutoff_ms = Utc::now().timestamp_millis()
+                    let cutoff_ms = bp_common::now_ms()
                         - STALE_PUSH_SUBSCRIPTION_TTL.as_millis() as i64;
                     match bp_db::delete_stale_push_subscriptions(&pool, cutoff_ms).await {
                         Ok(0) => {}

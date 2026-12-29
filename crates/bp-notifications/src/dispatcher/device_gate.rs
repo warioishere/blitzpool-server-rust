@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bp_common::AddressId;
 use bp_cron_utils::Clock;
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::orchestrator::DeviceStatusEvent;
 
@@ -129,7 +129,7 @@ pub struct DevicePartial {
     pub remaining: usize,
     /// How many there were when the subscriber was last told.
     pub before: usize,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// Two or more transitions on one address. Returning and first-seen devices
@@ -147,7 +147,7 @@ pub struct DeviceAggregate {
     /// are still hashing.
     pub reduced: Vec<(String, usize, usize)>,
     /// When the batch was released.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// Per-device gate state.
@@ -156,7 +156,7 @@ struct DeviceState {
     notified: Notified,
     /// When this device is next evaluated. Always set while supervised —
     /// a resolution re-arms it rather than clearing it.
-    due_at: DateTime<Utc>,
+    due_at: Timestamp,
     /// Which event moved the deadline since the last resolution. `None`
     /// means the deadline is the periodic re-check, so the next event
     /// may claim it.
@@ -174,7 +174,7 @@ struct DeviceState {
     meta: DeviceStatusEvent,
     /// Last Stratum event for this device. Drives eviction only; a
     /// re-check deliberately does not refresh it.
-    last_event_at: DateTime<Utc>,
+    last_event_at: Timestamp,
 }
 
 /// A transition that survived its dwell and is waiting for the
@@ -193,7 +193,7 @@ struct AddressState {
     /// Confirmed transitions waiting for the window to open.
     buffered: Vec<Confirmed>,
     /// When this address last had a message released.
-    last_emit: Option<DateTime<Utc>>,
+    last_emit: Option<Timestamp>,
 }
 
 #[derive(Debug, Default)]
@@ -221,7 +221,7 @@ pub struct DeviceStatusGate<C, L, S> {
 
 impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<C, L, S> {
     pub fn new(cfg: DeviceGateConfig, clock: C, lookup: L, store: S) -> Self {
-        let started_at_ms = clock.now().timestamp_millis();
+        let started_at_ms = clock.now().as_millisecond();
         Self {
             cfg,
             clock,
@@ -361,7 +361,7 @@ impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<
     }
 
     /// Keys whose deadline has passed, marked as out for lookup.
-    fn collect_due(&self, now: DateTime<Utc>) -> Vec<DeviceKey> {
+    fn collect_due(&self, now: Timestamp) -> Vec<DeviceKey> {
         let mut inner = self.lock();
         let mut due = Vec::new();
         for (key, state) in inner.devices.iter_mut() {
@@ -392,12 +392,12 @@ impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<
         &self,
         due: &[DeviceKey],
         answer: &HashMap<DeviceKey, DeviceLiveness>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Vec<(DeviceKey, usize)> {
-        let evict_after = chrono_duration(EVICT_AFTER);
+        let evict_after = signed_duration(EVICT_AFTER);
         let online_deadline = now + self.dwell(Direction::Online);
         let offline_deadline = now + self.dwell(Direction::Offline);
-        let next_check = now + chrono_duration(self.cfg.recheck_interval);
+        let next_check = now + signed_duration(self.cfg.recheck_interval);
 
         let mut inner = self.lock();
         let mut retire = Vec::new();
@@ -525,8 +525,8 @@ impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<
     }
 
     /// Release one message per address whose coalescing window is open.
-    fn release(&self, now: DateTime<Utc>) -> Vec<DeviceNotice> {
-        let window = chrono_duration(self.cfg.coalesce_window);
+    fn release(&self, now: Timestamp) -> Vec<DeviceNotice> {
+        let window = signed_duration(self.cfg.coalesce_window);
         let mut out = Vec::new();
         let mut inner = self.lock();
         for state in inner.addresses.values_mut() {
@@ -543,8 +543,8 @@ impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<
         out
     }
 
-    fn dwell(&self, dir: Direction) -> chrono::Duration {
-        chrono_duration(match dir {
+    fn dwell(&self, dir: Direction) -> SignedDuration {
+        signed_duration(match dir {
             Direction::Online => self.cfg.online_dwell,
             Direction::Offline => self.cfg.offline_grace,
         })
@@ -557,14 +557,14 @@ impl<C: Clock, L: DeviceLivenessLookup, S: ReportedStateStore> DeviceStatusGate<
     }
 }
 
-fn chrono_duration(d: Duration) -> chrono::Duration {
-    chrono::Duration::from_std(d).unwrap_or_else(|_| chrono::Duration::zero())
+fn signed_duration(d: Duration) -> SignedDuration {
+    SignedDuration::try_from(d).unwrap_or(SignedDuration::ZERO)
 }
 
 /// One transition stays single; several become an aggregate, so an address
 /// gets at most one message per window. Per worker only the last transition
 /// survives, so the message states where it ended up.
-fn collapse(batch: Vec<Confirmed>, now: DateTime<Utc>) -> DeviceNotice {
+fn collapse(batch: Vec<Confirmed>, now: Timestamp) -> DeviceNotice {
     let mut net: Vec<(String, Confirmed)> = Vec::new();
     for confirmed in batch {
         let worker = confirmed
@@ -635,10 +635,8 @@ mod tests {
 
     const ADDR: &str = "bcrt1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l";
 
-    fn t0() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
-            .expect("fixed timestamp")
-            .with_timezone(&Utc)
+    fn t0() -> Timestamp {
+        "2026-01-01T12:00:00Z".parse().expect("fixed timestamp")
     }
 
     /// Test-driven liveness answers; `fail` simulates an unreachable lookup.
@@ -665,8 +663,8 @@ mod tests {
                 Self::key(worker),
                 DeviceLiveness {
                     sessions,
-                    first_seen_ms: (t0() + chrono::Duration::seconds(first_seen_offset_s))
-                        .timestamp_millis(),
+                    first_seen_ms: (t0() + SignedDuration::from_secs(first_seen_offset_s))
+                        .as_millisecond(),
                 },
             );
         }
@@ -755,7 +753,7 @@ mod tests {
         AddressId::new(ADDR.to_string()).expect("valid address")
     }
 
-    fn event(worker: &str, online: bool, at: DateTime<Utc>) -> DeviceStatusEvent {
+    fn event(worker: &str, online: bool, at: Timestamp) -> DeviceStatusEvent {
         DeviceStatusEvent {
             address: address(),
             worker_name: Some(worker.to_string()),
@@ -813,7 +811,7 @@ mod tests {
     impl Harness {
         fn advance(&self, secs: i64) {
             let now = self.clock.now();
-            self.clock.set(now + chrono::Duration::seconds(secs));
+            self.clock.set(now + SignedDuration::from_secs(secs));
         }
         /// Bring a worker to reported-online as a brand-new device.
         async fn bring_online(&self, worker: &str) {
@@ -940,7 +938,7 @@ mod tests {
             h.advance(15);
         }
         assert!(
-            h.clock.now() - start >= chrono::Duration::seconds(300),
+            h.clock.now() - start >= SignedDuration::from_secs(300),
             "test drove past the grace period"
         );
         assert_eq!(

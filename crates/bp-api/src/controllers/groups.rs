@@ -737,7 +737,10 @@ impl From<bp_db::PplnsGroupRow> for GroupSummary {
 fn next_reset_at(r: &bp_db::PplnsGroupRow) -> Option<i64> {
     use bp_group_solo_engine::reset::{compute_next_fire, scheduled_reset};
     let schedule = scheduled_reset(r).ok()??;
-    Some(compute_next_fire(&schedule, r.last_round_reset_at, chrono::Utc::now()).timestamp_millis())
+    Some(
+        compute_next_fire(&schedule, r.last_round_reset_at, jiff::Timestamp::now())
+            .as_millisecond(),
+    )
 }
 
 // ─── GET /api/groups/public ──────────────────────────────────────

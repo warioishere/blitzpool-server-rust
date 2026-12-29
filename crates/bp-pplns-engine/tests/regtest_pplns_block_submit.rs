@@ -74,7 +74,7 @@ async fn pplns_three_miner_distribution_block_accepted_by_core() {
     .await
     .expect("PplnsEngine::spawn");
 
-    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let now_ms = bp_common::now_ms() as u64;
     engine
         .record_share(None, &addr_alice, 100.0, now_ms)
         .await
@@ -222,7 +222,7 @@ async fn pplns_block_with_real_txs_nonempty_merkle_path_accepted_by_core() {
     .await
     .expect("PplnsEngine::spawn");
 
-    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let now_ms = bp_common::now_ms() as u64;
     engine
         .record_share(None, &addr_alice, 100.0, now_ms)
         .await
@@ -385,7 +385,7 @@ async fn ledger_books_exactly_what_the_accepted_coinbase_paid() {
     )
     .await
     .expect("PplnsEngine::spawn");
-    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let now_ms = bp_common::now_ms() as u64;
     for (addr, weight) in [
         (&addr_alice, 100.0),
         (&addr_bob, 200.0),

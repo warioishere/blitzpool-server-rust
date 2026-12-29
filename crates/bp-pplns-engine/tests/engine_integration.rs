@@ -688,8 +688,8 @@ async fn reader_ledger_summary_aggregates_open_balances() {
     };
     let credit = format!("{}credit", h.prefix);
     let debit = format!("{}debit", h.prefix);
-    let abandoned_ts = chrono::Utc::now().timestamp_millis() - 100 * 86_400_000; // 100 days ago > 90-day default
-    let fresh_ts = chrono::Utc::now().timestamp_millis() - 86_400_000; // 1 day ago
+    let abandoned_ts = bp_common::now_ms() - 100 * 86_400_000; // 100 days ago > 90-day default
+    let fresh_ts = bp_common::now_ms() - 86_400_000; // 1 day ago
 
     sqlx::query(
         r#"INSERT INTO pplns_balance (address, "balanceSats", "totalPaidSats", "updatedAt", "lastAcceptedShareAt")

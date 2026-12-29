@@ -28,7 +28,7 @@ use bp_notifications::template::{
     BindingChangeContext as TplBindingChangeContext, JoinDecision as TplJoinDecision,
     JoinDecisionContext as TplJoinDecisionContext, VerificationContext as TplVerificationContext,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use thiserror::Error;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -183,7 +183,7 @@ impl EmailVerificationHooks for SmtpEmailVerificationHooks {
         let tpl_ctx = TplVerificationContext {
             address: ctx.address.clone(),
             verify_url: ctx.verify_url.clone(),
-            expires_at: epoch_ms_to_utc(ctx.expires_at_ms),
+            expires_at: epoch_ms_to_timestamp(ctx.expires_at_ms),
         };
         let content = render_verification(&tpl_ctx);
         if let Err(err) = smtp.send_email(&ctx.to_email, &content).await {
@@ -223,7 +223,7 @@ impl EmailVerificationHooks for SmtpEmailVerificationHooks {
         let tpl_ctx = TplAddressAccessContext {
             address: ctx.address.clone(),
             access_url: ctx.access_url.clone(),
-            expires_at: epoch_ms_to_utc(ctx.expires_at_ms),
+            expires_at: epoch_ms_to_timestamp(ctx.expires_at_ms),
         };
         let content = render_address_access(&tpl_ctx);
         if let Err(err) = smtp.send_email(&ctx.to_email, &content).await {
@@ -378,10 +378,8 @@ impl GroupServiceHooks for ProductionGroupServiceHooks {
 
 // ─── helpers ─────────────────────────────────────────────────────
 
-fn epoch_ms_to_utc(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or_else(Utc::now)
+fn epoch_ms_to_timestamp(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or_else(|_| Timestamp::now())
 }
 
 #[cfg(test)]
@@ -389,16 +387,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn epoch_ms_to_utc_round_trips_a_known_timestamp() {
-        let dt = epoch_ms_to_utc(1_779_278_400_000);
-        assert_eq!(dt.timestamp_millis(), 1_779_278_400_000);
+    fn epoch_ms_to_timestamp_round_trips_a_known_timestamp() {
+        let dt = epoch_ms_to_timestamp(1_779_278_400_000);
+        assert_eq!(dt.as_millisecond(), 1_779_278_400_000);
     }
 
     #[test]
-    fn epoch_ms_to_utc_falls_back_to_now_on_invalid_input() {
-        // i64::MIN is out of chrono's range; the fallback returns "now"
+    fn epoch_ms_to_timestamp_falls_back_to_now_on_invalid_input() {
+        // i64::MIN is out of range; the fallback returns "now"
         // instead of panicking.
-        let dt = epoch_ms_to_utc(i64::MIN);
-        assert!(dt.timestamp_millis() > 0);
+        let dt = epoch_ms_to_timestamp(i64::MIN);
+        assert!(dt.as_millisecond() > 0);
     }
 }

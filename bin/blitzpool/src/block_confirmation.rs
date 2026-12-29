@@ -587,7 +587,7 @@ mod declared_block_booking_regtest {
             )
             .await
             .expect("PplnsEngine::spawn");
-            let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+            let now_ms = bp_common::now_ms() as u64;
             for (addr, weight) in [
                 (&miners[0], 100.0),
                 (&miners[1], 200.0),
@@ -1348,7 +1348,7 @@ mod declared_block_booking_regtest {
             // the round, so a group seeded with members but no shares produces a
             // two-entry distribution (the pool output and one address holding
             // the entire subsidy), and the assertions below would test nothing.
-            let now_ms = chrono::Utc::now().timestamp_millis();
+            let now_ms = bp_common::now_ms();
             for (addr, difficulty) in [
                 (&members[0], 100.0),
                 (&members[1], 200.0),

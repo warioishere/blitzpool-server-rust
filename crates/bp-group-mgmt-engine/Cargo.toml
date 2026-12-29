@@ -31,10 +31,6 @@ sqlx = { workspace = true }
 # UUIDs for group rows + join-request rows.
 uuid = { workspace = true }
 
-# IANA-TZ validation for round-reset config. `chrono-tz` ships the TZ
-# database compiled in so we don't depend on the OS having tzdata.
-chrono-tz = { workspace = true }
-
 # Observability + errors.
 tracing = { workspace = true }
 thiserror = { workspace = true }

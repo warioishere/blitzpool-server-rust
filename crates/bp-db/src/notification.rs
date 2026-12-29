@@ -355,7 +355,7 @@ pub async fn delete_push_subscription_by_endpoint(
     address: &AddressId,
     endpoint: &str,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE push_subscription_entity
            SET "deletedAt" = $3, "updatedAt" = $3
@@ -403,7 +403,7 @@ pub async fn upsert_push_subscription(
     platform: &str,
     subscription_type: PushType,
 ) -> Result<PushSubscriptionRow, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     sqlx::query_as!(
         PushSubscriptionRow,
         r#"INSERT INTO push_subscription_entity (
@@ -452,7 +452,7 @@ pub async fn delete_push_subscription_by_endpoint_and_type(
     endpoint: &str,
     subscription_type: PushType,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE push_subscription_entity
            SET "deletedAt" = $4, "updatedAt" = $4
@@ -478,7 +478,7 @@ pub async fn delete_push_subscriptions_by_address(
     pool: &PgPool,
     address: &AddressId,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE push_subscription_entity
            SET "deletedAt" = $2, "updatedAt" = $2
@@ -500,7 +500,7 @@ pub async fn delete_push_subscriptions_by_address_and_type(
     address: &AddressId,
     subscription_type: PushType,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE push_subscription_entity
            SET "deletedAt" = $3, "updatedAt" = $3
@@ -537,7 +537,7 @@ pub async fn update_push_subscription_preferences(
     endpoint: &str,
     update: PushPreferenceUpdate,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE push_subscription_entity
            SET "bestDiffNotificationsEnabled" =
@@ -582,7 +582,7 @@ pub async fn upsert_telegram_subscription(
     message_thread_id: Option<i64>,
     address: &AddressId,
 ) -> Result<i32, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     // The freshly subscribed address becomes this chat's default — clear
     // the flag on every other active row of the chat first.
     sqlx::query!(
@@ -638,7 +638,7 @@ pub async fn set_telegram_default_subscription(
     telegram_chat_id: i64,
     id: i32,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "isDefault" = (id = $2), "updatedAt" = $3
@@ -660,7 +660,7 @@ pub async fn promote_telegram_default_if_none(
     pool: &PgPool,
     telegram_chat_id: i64,
 ) -> Result<bool, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "isDefault" = true, "updatedAt" = $2
@@ -690,7 +690,7 @@ pub async fn delete_telegram_subscription_by_chat_address(
     telegram_chat_id: i64,
     address: &AddressId,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "deletedAt" = $3, "updatedAt" = $3
@@ -712,7 +712,7 @@ pub async fn delete_telegram_subscriptions_by_chat(
     pool: &PgPool,
     telegram_chat_id: i64,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "deletedAt" = $2, "updatedAt" = $2
@@ -731,7 +731,7 @@ pub async fn delete_telegram_subscriptions_by_chat(
 /// language the new chat already has stays, and the old chat's are dropped:
 /// a group follows one address. Returns the subscriptions moved.
 pub async fn move_telegram_chat(pool: &PgPool, from: i64, to: i64) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let mut tx = pool.begin().await.map_err(DbError::from)?;
     let moved = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
@@ -801,7 +801,7 @@ pub async fn insert_telegram_chat_language_if_absent(
     telegram_chat_id: i64,
     language: &str,
 ) -> Result<bool, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"INSERT INTO telegram_chat_language ("telegramChatId", language, "updatedAt")
            VALUES ($1, $2, $3)
@@ -821,7 +821,7 @@ pub async fn upsert_telegram_chat_language(
     telegram_chat_id: i64,
     language: &str,
 ) -> Result<(), DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     sqlx::query!(
         r#"INSERT INTO telegram_chat_language ("telegramChatId", language, "updatedAt")
            VALUES ($1, $2, $3)
@@ -844,7 +844,7 @@ pub async fn update_telegram_sub_best_diff_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "bestDiffNotificationsEnabled" = $3, "updatedAt" = $4
@@ -869,7 +869,7 @@ pub async fn update_telegram_sub_device_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "deviceNotificationsEnabled" = $3, "updatedAt" = $4
@@ -894,7 +894,7 @@ pub async fn update_telegram_sub_block_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "blockNotificationsEnabled" = $3, "updatedAt" = $4
@@ -934,7 +934,7 @@ pub async fn make_telegram_group_subscription(
     telegram_chat_id: i64,
     address: &AddressId,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "bestDiffNotificationsEnabled" = false,
@@ -964,7 +964,7 @@ pub async fn update_telegram_sub_team_best_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "teamBestNotificationsEnabled" = $3, "updatedAt" = $4
@@ -989,7 +989,7 @@ pub async fn update_telegram_sub_group_admin_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "groupAdminNotificationsEnabled" = $3, "updatedAt" = $4
@@ -1017,7 +1017,7 @@ pub async fn set_telegram_hourly_flags(
     stats: bool,
     workers: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE telegram_subscriptions_entity
            SET "hourlyStatsEnabled" = $3,
@@ -1045,7 +1045,7 @@ pub async fn set_telegram_hourly_flags(
 /// is still active even on re-subscribes; soft-deleted rows are
 /// un-deleted.
 pub async fn upsert_ntfy_subscription(pool: &PgPool, address: &AddressId) -> Result<i32, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let row = sqlx::query!(
         r#"INSERT INTO ntfy_subscriptions_entity
            (address, "createdAt", "updatedAt")
@@ -1067,7 +1067,7 @@ pub async fn delete_ntfy_subscription_by_address(
     pool: &PgPool,
     address: &AddressId,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "deletedAt" = $2, "updatedAt" = $2
@@ -1087,7 +1087,7 @@ pub async fn update_ntfy_sub_best_diff_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "bestDiffNotificationsEnabled" = $2, "updatedAt" = $3
@@ -1108,7 +1108,7 @@ pub async fn update_ntfy_sub_device_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "deviceNotificationsEnabled" = $2, "updatedAt" = $3
@@ -1129,7 +1129,7 @@ pub async fn update_ntfy_sub_group_admin_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "groupAdminNotificationsEnabled" = $2, "updatedAt" = $3
@@ -1150,7 +1150,7 @@ pub async fn update_ntfy_sub_team_best_flag(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "teamBestNotificationsEnabled" = $2, "updatedAt" = $3
@@ -1171,7 +1171,7 @@ pub async fn update_ntfy_sub_hourly_flags(
     address: &AddressId,
     value: bool,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET "hourlyStatsEnabled" = $2,
@@ -1194,7 +1194,7 @@ pub async fn update_ntfy_sub_language(
     address: &AddressId,
     language: &str,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE ntfy_subscriptions_entity
            SET language = $2, "updatedAt" = $3

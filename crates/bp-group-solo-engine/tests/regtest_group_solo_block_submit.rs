@@ -74,7 +74,7 @@ async fn group_solo_three_member_distribution_block_accepted_by_core() {
     .await
     .expect("GroupSoloEngine::spawn");
 
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = bp_common::now_ms();
     engine
         .record_share(None, group_id, &addr_alice, 100.0, 100.0, now_ms)
         .await

@@ -20,7 +20,7 @@ use bp_db::{
 };
 use bp_group_solo_engine::engine::GroupSoloEngine;
 use bp_pplns_engine::engine::PplnsEngine;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use redis::aio::ConnectionManager;
 use reqwest::Client;
 use serde::Deserialize;
@@ -149,13 +149,13 @@ fn format_next_adjustment(lang: Language, adj: &NextDifficultyAdjustment) -> Str
     } else {
         format!("{:.2} %", adj.difficulty_change)
     };
-    let dt = DateTime::<Utc>::from_timestamp_millis(adj.estimated_retarget_date_ms)
-        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+    let dt = Timestamp::from_millisecond(adj.estimated_retarget_date_ms)
+        .unwrap_or(Timestamp::UNIX_EPOCH);
     // dd.MM.yyyy HH:mm UTC — seconds dropped for tighter bot output;
     // the UTC suffix makes the timezone unambiguous.
     let when = match lang {
-        Language::De => dt.format("%d.%m.%Y, %H:%M UTC").to_string(),
-        Language::En => dt.format("%Y-%m-%d %H:%M UTC").to_string(),
+        Language::De => dt.strftime("%d.%m.%Y, %H:%M UTC").to_string(),
+        Language::En => dt.strftime("%Y-%m-%d %H:%M UTC").to_string(),
     };
     let progress = format!("{:.2} %", adj.progress_percent);
     match lang {
@@ -213,7 +213,7 @@ pub(crate) async fn build_stats(
     let live = live_fields_for_workers(redis, &workers).await;
     let total_hashrate: f64 = live.iter().flatten().map(|lf| lf.hash_rate).sum();
     let total_th = format_hashrate_th(total_hashrate);
-    let now_ms = Utc::now().timestamp_millis();
+    let now_ms = bp_common::now_ms();
     // Freshness = the freshest accepted share across the address's live
     // hashes; a session without one falls back to its start.
     let freshest = live
@@ -359,12 +359,12 @@ pub(crate) enum Viewer {
 
 /// One block of a history list: `Block <height> · <when> · <tail>`.
 fn block_line(lang: Language, height: i32, at_ms: i64, tail: &str) -> String {
-    let when = DateTime::<Utc>::from_timestamp_millis(at_ms)
+    let when = Timestamp::from_millisecond(at_ms)
         .map(|dt| match lang {
-            Language::De => dt.format("%d.%m.%y, %H:%M UTC").to_string(),
-            Language::En => dt.format("%-m/%-d/%y, %H:%M UTC").to_string(),
+            Language::De => dt.strftime("%d.%m.%y, %H:%M UTC").to_string(),
+            Language::En => dt.strftime("%-m/%-d/%y, %H:%M UTC").to_string(),
         })
-        .unwrap_or_else(|| "—".to_string());
+        .unwrap_or_else(|_| "—".to_string());
     format!(
         "Block {} · {} · {tail}",
         bold(&height.to_string()),
@@ -634,7 +634,7 @@ const MINING_PPLNS_NOW_MS: i64 = 5 * 60 * 1000;
 /// [`MINING_PPLNS_NOW_MS`] old. A read error reads as none.
 async fn mining_pplns_now(pplns: &PplnsEngine, addresses: &[AddressId]) -> HashSet<AddressId> {
     match pplns.reader().last_share_ms(addresses).await {
-        Ok(last) => recent_pplns(addresses, &last, Utc::now().timestamp_millis()),
+        Ok(last) => recent_pplns(addresses, &last, bp_common::now_ms()),
         Err(e) => {
             warn!(target: "bp_notifications::command::read", error = %e, "pplns_status: last PPLNS shares");
             HashSet::new()
@@ -1549,7 +1549,7 @@ mod tests {
         };
         cleanup().await;
         let party = uuid::Uuid::new_v4();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         bp_db::insert_blockparty_group(
             &pool,
             party,
@@ -1707,7 +1707,7 @@ mod tests {
                 .unwrap();
         };
         cleanup().await;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         let mut teams = Vec::new();
         for (address, reset_on_block) in [(&on_block, true), (&kept, false)] {
             let team = uuid::Uuid::new_v4();

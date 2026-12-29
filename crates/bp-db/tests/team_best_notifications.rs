@@ -57,7 +57,7 @@ fn addr(a: &str) -> AddressId {
 
 async fn team(pool: &PgPool, members: &[&str]) -> Uuid {
     let id = Uuid::new_v4();
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = bp_common::now_ms();
     insert_pplns_group(
         pool,
         id,
@@ -157,7 +157,7 @@ async fn a_teams_round_best_goes_to_each_following_chat_and_topic_once() {
         .expect("subs")[0];
     assert!(!off.team_best_notifications_enabled);
     assert!(off.best_diff_notifications_enabled && off.block_notifications_enabled);
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = bp_common::now_ms();
     update_pplns_group_dissolved(&pool, dissolved, now)
         .await
         .expect("dissolve");

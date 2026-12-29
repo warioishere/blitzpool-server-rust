@@ -14,7 +14,6 @@ use bp_db::{
     find_addresses_with_push_subscription, find_network_difficulty_tracker,
     upsert_network_difficulty_tracker, PushSubscriptionRow,
 };
-use chrono::Utc;
 use sqlx::PgPool;
 use tokio::sync::watch;
 use tracing::warn;
@@ -55,7 +54,7 @@ async fn run_once(
         Ok(opt) => opt.map(|row| row.current_difficulty),
         Err(e) => return Err(format!("tracker read: {e}")),
     };
-    let now_ms = Utc::now().timestamp_millis();
+    let now_ms = bp_common::now_ms();
     if let Err(e) = upsert_network_difficulty_tracker(pool, new_diff, now_ms).await {
         return Err(format!("tracker upsert: {e}"));
     }

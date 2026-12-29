@@ -425,7 +425,7 @@ impl CommandHandler {
             .await
         {
             Ok(message_id) => {
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = bp_common::now_ms();
                 let mut open = self.subscribe_questions.lock().await;
                 open.retain(|_, q| q.expires_at_ms > now);
                 open.insert(
@@ -451,7 +451,7 @@ impl CommandHandler {
         if message.group.is_some() {
             return false;
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         let mut open = self.subscribe_questions.lock().await;
         let Some(question) = open.get(&message.chat_id).copied() else {
             return false;
@@ -2425,7 +2425,7 @@ mod tests {
             upsert_ntfy_subscription(&pool, address).await.unwrap();
         }
         let group_id = uuid::Uuid::new_v4();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         bp_db::insert_pplns_group(
             &pool,
             group_id,
@@ -2687,7 +2687,7 @@ mod tests {
             .unwrap();
         }
         let party = uuid::Uuid::new_v4();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         let admin = AddressId::new(party_admin).unwrap();
         bp_db::insert_blockparty_group(
             &pool,
@@ -2802,7 +2802,7 @@ mod tests {
                 .unwrap();
         };
         cleanup().await;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = bp_common::now_ms();
         let (team, party) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         bp_db::insert_pplns_group(
             &pool,
@@ -3047,7 +3047,7 @@ mod tests {
         let ask = |chat_id: i64, expires_in: i64| {
             let handler = &handler;
             async move {
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = bp_common::now_ms();
                 handler.subscribe_questions.lock().await.insert(
                     chat_id,
                     OpenQuestion {

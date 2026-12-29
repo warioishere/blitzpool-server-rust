@@ -599,7 +599,7 @@ fn validate_resolved_round_reset(resolved: &RoundResetConfig) -> Result<(), Grou
     })?;
     // IANA TZ check happens here (service layer owns the TZ DB).
     if let Some(tz) = &resolved.timezone {
-        if tz.parse::<chrono_tz::Tz>().is_err() {
+        if bp_cron_utils::parse_timezone(tz).is_none() {
             return Err(GroupServiceError::InvalidTimezone);
         }
     }

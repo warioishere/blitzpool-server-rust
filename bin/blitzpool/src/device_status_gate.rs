@@ -18,7 +18,6 @@ use bp_notifications::dispatcher::{
     DeviceGateConfig, DeviceKey, DeviceLiveness, DeviceLivenessLookup, DeviceNotice,
     DeviceStatusGate, NotificationDispatcher, ReportedStateStore,
 };
-use chrono::Utc;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use sqlx::PgPool;
@@ -431,7 +430,7 @@ async fn seed_addresses(gate: &Gate, pool: &PgPool, addresses: &[String]) {
     if addresses.is_empty() {
         return;
     }
-    let since = Utc::now().timestamp_millis() - SEED_LOOKBACK.as_millis() as i64;
+    let since = bp_common::now_ms() - SEED_LOOKBACK.as_millis() as i64;
     match bp_db::device_watch_seed(pool, addresses, since).await {
         Ok(rows) => {
             let seeded = rows.len();

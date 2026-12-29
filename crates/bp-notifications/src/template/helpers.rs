@@ -4,7 +4,7 @@
 //! because email clients strip `<style>`. Light page with a dark card,
 //! because spam classifiers treat a fully dark `<body>` as a risk signal.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 // Theme constants.
 pub(crate) const COLOR_PAGE: &str = "#f5f5f7";
@@ -140,14 +140,13 @@ pub(crate) fn button_html(href: &str, label: &str, primary: bool) -> String {
 /// RFC 7231 `IMF-fixdate` with a two-digit zero-padded day, e.g.
 /// `"Sat, 16 May 2026 12:34:56 GMT"`. Used for `expires_at` rendering
 /// inside the templates.
-pub(crate) fn format_utc_string(ts: &DateTime<Utc>) -> String {
-    ts.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+pub(crate) fn format_utc_string(ts: &Timestamp) -> String {
+    ts.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn escape_html_handles_all_five_chars() {
@@ -251,13 +250,13 @@ mod tests {
 
     #[test]
     fn format_utc_string_matches_js_to_utc_string_shape() {
-        let dt = Utc.with_ymd_and_hms(2026, 5, 16, 12, 34, 56).unwrap();
+        let dt = "2026-05-16T12:34:56Z".parse::<Timestamp>().unwrap();
         assert_eq!(format_utc_string(&dt), "Sat, 16 May 2026 12:34:56 GMT");
     }
 
     #[test]
     fn format_utc_string_zero_pads_single_digit_day() {
-        let dt = Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap();
+        let dt = "2026-01-05T00:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(format_utc_string(&dt), "Mon, 05 Jan 2026 00:00:00 GMT");
     }
 }

@@ -197,11 +197,9 @@ pub async fn find_high_scores(pool: &PgPool) -> Result<Vec<HighScoreRow>, DbErro
 }
 
 fn epoch_ms_to_iso(ms: i64) -> Option<String> {
-    use chrono::TimeZone;
-    chrono::Utc
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    jiff::Timestamp::from_millisecond(ms)
+        .ok()
+        .map(|at| format!("{at:.3}"))
 }
 
 /// Reset a miner's own best difficulty, its notification baseline and the
@@ -211,7 +209,7 @@ pub async fn reset_address_settings_best_difficulty(
     pool: &PgPool,
     address: &AddressId,
 ) -> Result<u64, DbError> {
-    let now_ms: i64 = chrono::Utc::now().timestamp_millis();
+    let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE address_settings_entity
            SET "bestDifficulty" = 0,

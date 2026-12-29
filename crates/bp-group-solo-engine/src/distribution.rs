@@ -173,7 +173,7 @@ async fn compute_distribution(
     //    aggregate; a Window group trims to the sliding window first, so the
     //    built distribution is always current (even for an idle group).
     let (mode, window_ms) = crate::engine::group_mode_from_row(&group_row);
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = bp_common::now_ms();
     let round_raw = round
         .read_payout_shares(&group_id.to_string(), mode, now_ms, window_ms)
         .await?;

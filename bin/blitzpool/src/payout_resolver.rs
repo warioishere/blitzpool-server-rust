@@ -390,7 +390,7 @@ impl bp_stratum_v2::jdp_server::PayoutDistributionSource for ProductionDistribut
             end
             return redis.call('INCR', KEYS[1])
         "#;
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         match redis::Script::new(LUA)
             .key("jdp:distribution_id")
             .arg(now_ms)

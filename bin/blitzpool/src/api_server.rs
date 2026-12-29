@@ -133,7 +133,7 @@ fn build_app_state(
         email_verification_hooks: production_hooks.email_verification.clone(),
         pool_base_url: cfg.pool_base_url.clone(),
         email_enabled: cfg.smtp.is_some(),
-        start_time: chrono::Utc::now(),
+        start_time: jiff::Timestamp::now(),
         network: crate::boot::bitcoin_network(cfg.network),
         pool_identifier: cfg.pool_identifier.clone(),
         solo_fee: engines.solo_fee.clone(),

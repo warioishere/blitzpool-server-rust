@@ -346,7 +346,7 @@ impl GroupSoloEngine {
                     .await?;
             }
             PayoutMode::Window => {
-                let now_ms = chrono::Utc::now().timestamp_millis();
+                let now_ms = bp_common::now_ms();
                 self.inner
                     .round
                     .record_reject_windowed(&group_key, address, shares, now_ms)
@@ -405,7 +405,7 @@ impl GroupSoloEngine {
             None => (PayoutMode::Prop, 0, false),
         };
         let group_key = group_id.to_string();
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         let at_find = self
             .inner
             .round
@@ -446,7 +446,7 @@ impl GroupSoloEngine {
 
         // 2. Mode + reset gate. A dissolved group still gets its history, but
         //    no round state is written back for it.
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = bp_common::now_ms();
         // A failed read is an error, so the watcher retries the block rather
         // than settle it on a guessed mode.
         let group = find_group(&self.inner.pool, group_id).await?;

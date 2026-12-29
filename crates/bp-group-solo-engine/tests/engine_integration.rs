@@ -937,7 +937,7 @@ async fn a_manual_reset_empties_a_window_group_and_the_window_goes_on() {
         None => return,
     };
     make_window_group(&h).await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = bp_common::now_ms();
     // Two buckets, so the reset has more than the current one to drop.
     for (id, ts) in [("s-old", now - WINDOW_BUCKET_MS), ("s-new", now)] {
         h.engine
@@ -1024,7 +1024,7 @@ async fn a_window_reset_while_the_block_is_parked_keeps_block_and_new_window_apa
     let after = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     let reward = 312_500_000;
     let height = 9_995_061;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = bp_common::now_ms();
 
     h.engine
         .record_share(None, h.group_id, before.as_str(), 100.0, 100.0, now)

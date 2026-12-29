@@ -108,7 +108,7 @@ pub(crate) async fn run_backup_once(
     pool: &PgPool,
     retention_ms: i64,
 ) -> Result<usize, BackupError> {
-    let captured_at = chrono::Utc::now().timestamp_millis();
+    let captured_at = bp_common::now_ms();
 
     let mut scopes: Vec<String> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
@@ -254,9 +254,9 @@ pub(crate) async fn list_snapshots(pool: &PgPool) -> Result<(), BackupError> {
 }
 
 fn fmt_ms(ms: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_else(|| "?".to_string())
+    jiff::Timestamp::from_millisecond(ms)
+        .map(|at| format!("{at:.0}"))
+        .unwrap_or_else(|_| "?".to_string())
 }
 
 #[cfg(test)]

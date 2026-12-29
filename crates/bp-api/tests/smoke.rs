@@ -830,10 +830,7 @@ async fn diff_scores_folds_slots_into_the_hour_they_start_in() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let at = |t: i64| -> Option<f64> {
-        let label = chrono::DateTime::from_timestamp_millis(t)
-            .unwrap()
-            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
+        let label = format!("{:.3}", jiff::Timestamp::from_millisecond(t).unwrap());
         body["slotData"]
             .as_array()
             .unwrap()
@@ -1014,10 +1011,7 @@ async fn client_max_difficulty_takes_the_best_session_per_slot() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let slots = body["slotData"].as_array().expect("slotData");
     let at = |t: i64| -> f64 {
-        let label = chrono::DateTime::from_timestamp_millis(t)
-            .unwrap()
-            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
+        let label = format!("{:.3}", jiff::Timestamp::from_millisecond(t).unwrap());
         slots
             .iter()
             .find(|e| e["time"] == label)
@@ -1115,9 +1109,10 @@ async fn diff_scores_month_window_covers_a_31_day_month() {
     let (status, body) = get_json(pool, &format!("/api/client/{addr}/diff-scores?range=30d")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let first = body["slotData"][0]["time"].as_str().expect("first bucket");
-    let first_ms = chrono::DateTime::parse_from_rfc3339(first)
+    let first_ms = first
+        .parse::<jiff::Timestamp>()
         .expect("iso time")
-        .timestamp_millis();
+        .as_millisecond();
     let hour: i64 = 60 * 60 * 1000;
     assert!(
         first_ms <= bp_common::now_ms() - 31 * 24 * hour - 14 * hour,

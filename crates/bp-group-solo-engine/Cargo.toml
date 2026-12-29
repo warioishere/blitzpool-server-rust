@@ -35,9 +35,8 @@ async-trait = { workspace = true }
 redis = { workspace = true }
 sqlx = { workspace = true }
 
-# Date/time — cron + abandoned-cutoff math
-chrono = { workspace = true }
-chrono-tz = { workspace = true }
+# Calendar math of the round reset
+jiff = { workspace = true }
 
 # Observability + errors
 tracing = { workspace = true }

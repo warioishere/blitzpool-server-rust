@@ -12,7 +12,7 @@ use bp_common::AddressId;
 use bp_notifications::dispatcher::DeviceStatusEvent;
 use bp_share_hook::DeviceStatusSink;
 use bp_share_stream::{StreamProducer, DEVICE_STATUS_STREAM_KEY};
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use redis::aio::ConnectionManager;
 use tracing::warn;
 
@@ -38,7 +38,7 @@ impl From<&DeviceStatusEvent> for DeviceStatusStreamEvent {
             user_agent: e.user_agent.clone(),
             is_online: e.is_online,
             is_returning: e.is_returning,
-            timestamp_ms: e.timestamp.timestamp_millis(),
+            timestamp_ms: e.timestamp.as_millisecond(),
         }
     }
 }
@@ -55,10 +55,8 @@ impl DeviceStatusStreamEvent {
                 return None;
             }
         };
-        let timestamp = match Utc.timestamp_millis_opt(self.timestamp_ms).single() {
-            Some(t) => t,
-            None => Utc::now(),
-        };
+        let timestamp =
+            Timestamp::from_millisecond(self.timestamp_ms).unwrap_or_else(|_| Timestamp::now());
         Some(DeviceStatusEvent {
             address,
             worker_name: self.worker_name,
@@ -100,7 +98,7 @@ fn build_event(
             .map(str::to_string),
         is_online,
         is_returning: false,
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
     })
 }
 
@@ -223,10 +221,7 @@ mod tests {
             user_agent: Some("cpuminer/2.5".to_string()),
             is_online: true,
             is_returning: true,
-            timestamp: Utc
-                .timestamp_millis_opt(1_700_000_000_123)
-                .single()
-                .unwrap(),
+            timestamp: Timestamp::from_millisecond(1_700_000_000_123).unwrap(),
         }
     }
 
@@ -244,8 +239,8 @@ mod tests {
         assert_eq!(rebuilt.is_online, ev.is_online);
         assert_eq!(rebuilt.is_returning, ev.is_returning);
         assert_eq!(
-            rebuilt.timestamp.timestamp_millis(),
-            ev.timestamp.timestamp_millis()
+            rebuilt.timestamp.as_millisecond(),
+            ev.timestamp.as_millisecond()
         );
     }
 

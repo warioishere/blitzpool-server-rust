@@ -598,7 +598,7 @@ async fn main() -> ExitCode {
     if stratum.is_some() {
         let mut conn = handles.redis.clone();
         if let Err(err) =
-            bp_api::core_start::write_core_started_at(&mut conn, chrono::Utc::now()).await
+            bp_api::core_start::write_core_started_at(&mut conn, jiff::Timestamp::now()).await
         {
             tracing::warn!(%err, "core start time not written; /api/info uptime keeps the old value");
         }

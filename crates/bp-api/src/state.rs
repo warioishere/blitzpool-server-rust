@@ -14,7 +14,7 @@ use bp_group_mgmt_engine::{GroupService, InvitationService, JoinRequestService};
 use bp_group_solo_engine::engine::GroupSoloEngine;
 use bp_pplns_engine::engine::PplnsEngine;
 use bp_template_distribution::TdpHandle;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use redis::aio::ConnectionManager as RedisConn;
 use sqlx::PgPool;
 
@@ -60,7 +60,7 @@ pub struct AppState {
     pub email_enabled: bool,
     /// This process's start time: `/api/health` uptime, and the `/api/info`
     /// uptime only when the front's start time is missing from Redis.
-    pub start_time: DateTime<Utc>,
+    pub start_time: Timestamp,
     /// Bitcoin network the pool is mining against. Drives address
     /// parsing inside the per-address block-template handler.
     pub network: bitcoin::Network,
@@ -101,7 +101,7 @@ impl AppState {
             email_verification_hooks: Arc::new(crate::email_hooks::NoopVerificationHooks),
             pool_base_url: None,
             email_enabled: false,
-            start_time: Utc::now(),
+            start_time: Timestamp::now(),
             network: bitcoin::Network::Bitcoin,
             pool_identifier: String::new(),
             solo_fee: bp_mining_job::SoloFeeConfig::default(),

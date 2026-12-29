@@ -696,7 +696,7 @@ impl BlockFoundApplier {
         };
         let pending = PendingBlock {
             block_hash: block_hash.to_string(),
-            found_at_ms: chrono::Utc::now().timestamp_millis(),
+            found_at_ms: bp_common::now_ms(),
             block_height: height,
             actual_coinbase: actual.clone(),
             settlement,

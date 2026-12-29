@@ -13,6 +13,7 @@ use bp_group_solo_engine::reset::{
     GroupResetRunner, ResetError, MANUAL_RESET_COOLDOWN_MS, RESET_DEBOUNCE_MS,
 };
 use bp_group_solo_engine::round::GroupRoundStore;
+use jiff::{SignedDuration, Timestamp};
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -82,14 +83,9 @@ async fn cleanup_group(pool: &PgPool, group_id: Uuid) {
 
 fn clock_at_ms(ms: i64) -> Arc<TestClock> {
     Arc::new(TestClock::new(
-        chrono::Utc
-            .timestamp_millis_opt(ms)
-            .single()
-            .expect("valid timestamp"),
+        Timestamp::from_millisecond(ms).expect("valid timestamp"),
     ))
 }
-
-use chrono::TimeZone;
 
 // ── Test 1 — reset fires, wipes the round and stamps ───────────────
 
@@ -361,14 +357,13 @@ async fn the_reset_loop_fires_a_group_once_per_midnight() {
     .await
     .expect("seed group");
 
-    let midnight = chrono_tz::Pacific::Chatham
-        .with_ymd_and_hms(2026, 3, 10, 0, 0, 0)
-        .single()
-        .expect("unambiguous midnight")
-        .with_timezone(&chrono::Utc);
-    let since = midnight - chrono::Duration::seconds(20);
-    let now = midnight + chrono::Duration::seconds(10);
-    let later = now + chrono::Duration::seconds(120);
+    let midnight = jiff::civil::date(2026, 3, 10)
+        .in_tz("Pacific/Chatham")
+        .expect("a valid midnight")
+        .timestamp();
+    let since = midnight - SignedDuration::from_secs(20);
+    let now = midnight + SignedDuration::from_secs(10);
+    let later = now + SignedDuration::from_secs(120);
     let round = GroupRoundStore::new(conn);
     let last_reset = || async {
         let row: (Option<i64>,) =
@@ -383,24 +378,24 @@ async fn the_reset_loop_fires_a_group_once_per_midnight() {
     GroupResetRunner::new(
         pool.clone(),
         round.clone(),
-        clock_at_ms(now.timestamp_millis()),
+        clock_at_ms(now.as_millisecond()),
     )
     .reset_due_groups(since, now)
     .await
     .expect("groups readable");
     assert_eq!(
         last_reset().await,
-        Some(now.timestamp_millis()),
+        Some(now.as_millisecond()),
         "the window holding the group's 00:00 resets it"
     );
 
-    GroupResetRunner::new(pool.clone(), round, clock_at_ms(later.timestamp_millis()))
+    GroupResetRunner::new(pool.clone(), round, clock_at_ms(later.as_millisecond()))
         .reset_due_groups(now, later)
         .await
         .expect("groups readable");
     assert_eq!(
         last_reset().await,
-        Some(now.timestamp_millis()),
+        Some(now.as_millisecond()),
         "the next window, past the debounce, leaves it alone"
     );
 

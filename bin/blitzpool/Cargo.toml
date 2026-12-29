@@ -55,7 +55,7 @@ bp-cron-utils = { workspace = true }
 # we own the loop here, the other 3 crons hide sqlx behind their
 # spawn helpers.
 sqlx = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 
 # BlockSubmissionSink wiring (`block_sink.rs`) — Stratum-server
 # protocol crate + the MiningJob coinbase-assembly helper.

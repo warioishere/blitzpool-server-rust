@@ -11,13 +11,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bp_cron_utils::Clock;
+use bp_cron_utils::{parse_timezone, Clock};
 use bp_db::{
     find_group, list_active_pplns_groups, stamp_pplns_group_manual_reset,
     update_pplns_group_last_reset_at, DbError, PplnsGroupRow,
 };
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Weekday};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use sqlx::PgPool;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -69,7 +70,7 @@ pub enum ResetError {
 #[derive(Clone, Debug)]
 pub struct ResetSchedule {
     pub preset: RoundResetPreset,
-    pub timezone: Tz,
+    pub timezone: TimeZone,
     /// Only meaningful for `Custom`.
     pub interval_days: Option<u32>,
 }
@@ -91,9 +92,8 @@ impl ResetSchedule {
         };
         let preset = RoundResetPreset::parse(preset_str)
             .ok_or_else(|| ResetError::InvalidPreset(preset_str.to_string()))?;
-        let tz: Tz = tz_str
-            .parse()
-            .map_err(|_| ResetError::InvalidTimezone(tz_str.to_string()))?;
+        let tz = parse_timezone(tz_str)
+            .ok_or_else(|| ResetError::InvalidTimezone(tz_str.to_string()))?;
         if preset == RoundResetPreset::Custom && interval_days.unwrap_or(0) < 1 {
             return Ok(None);
         }
@@ -132,23 +132,24 @@ pub fn scheduled_reset(group: &PplnsGroupRow) -> Result<Option<ResetSchedule>, R
 pub fn compute_next_fire(
     schedule: &ResetSchedule,
     last_reset_at_ms: Option<i64>,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let now_local = now.with_timezone(&schedule.timezone);
-    let mut candidate = next_calendar_fire_local(&schedule.preset, now_local);
+    now: Timestamp,
+) -> Timestamp {
+    let tz = &schedule.timezone;
+    let today = now.to_zoned_datetime(tz.clone()).date();
+    let mut date = next_fire_date(&schedule.preset, today);
     if schedule.preset == RoundResetPreset::Custom {
         if let Some(last_ms) = last_reset_at_ms {
             let interval_ms = schedule.interval_days.unwrap_or(0) as i64 * 86_400_000;
             let earliest_ms = last_ms + interval_ms - DST_TOLERANCE_MS;
             for _ in 0..(schedule.interval_days.unwrap_or(1) as i64 + 2) {
-                if candidate.timestamp_millis() >= earliest_ms {
+                if midnight_on(tz, date).as_millisecond() >= earliest_ms {
                     break;
                 }
-                candidate = next_day_midnight(candidate);
+                date = next_day(date);
             }
         }
     }
-    candidate.with_timezone(&Utc)
+    midnight_on(tz, date)
 }
 
 /// Whether the schedule's next fire after `since` has arrived by `now`. Each
@@ -156,81 +157,37 @@ pub fn compute_next_fire(
 pub fn is_due(
     schedule: &ResetSchedule,
     last_reset_at_ms: Option<i64>,
-    since: DateTime<Utc>,
-    now: DateTime<Utc>,
+    since: Timestamp,
+    now: Timestamp,
 ) -> bool {
     compute_next_fire(schedule, last_reset_at_ms, since) <= now
 }
 
-/// Next 00:00 local time for the given preset, strictly after `now`.
-fn next_calendar_fire_local(preset: &RoundResetPreset, now: DateTime<Tz>) -> DateTime<Tz> {
-    match preset {
-        RoundResetPreset::Daily | RoundResetPreset::Custom => next_midnight(now),
-        RoundResetPreset::Weekly => next_monday_midnight(now),
-        RoundResetPreset::Monthly => next_month_first_midnight(now),
+/// The first date after `today` whose 00:00 the preset names. Steps by date,
+/// not by 24 h: a DST day has 23 or 25.
+fn next_fire_date(preset: &RoundResetPreset, today: Date) -> Date {
+    let mut date = next_day(today);
+    while !match preset {
+        RoundResetPreset::Daily | RoundResetPreset::Custom => true,
+        RoundResetPreset::Weekly => date.weekday() == Weekday::Monday,
+        RoundResetPreset::Monthly => date.day() == 1,
+    } {
+        date = next_day(date);
     }
+    date
 }
 
-fn next_midnight(now: DateTime<Tz>) -> DateTime<Tz> {
-    let today_midnight = local_midnight(now);
-    if today_midnight > now {
-        today_midnight
-    } else {
-        next_day_midnight(today_midnight)
-    }
-}
-
-/// Midnight of the next calendar date. Steps by date, not by 24 h: a
-/// 25-hour DST fall-back day would otherwise land on 23:00 of the same date.
-fn next_day_midnight(base: DateTime<Tz>) -> DateTime<Tz> {
-    let next_date = base
-        .date_naive()
-        .succ_opt()
-        .expect("a date before chrono's maximum has a successor");
-    midnight_on(base.timezone(), next_date)
-}
-
-fn local_midnight(day: DateTime<Tz>) -> DateTime<Tz> {
-    midnight_on(day.timezone(), day.date_naive())
+fn next_day(date: Date) -> Date {
+    date.tomorrow().expect("a date before the year 9999")
 }
 
 /// 00:00 local on `date`. Where a DST jump skips midnight (Chile springs
-/// forward at 24:00), the first valid minute after it; where a fall-back
-/// repeats it, the earlier of the two.
-fn midnight_on(tz: Tz, date: NaiveDate) -> DateTime<Tz> {
-    for minute in 0..=120 {
-        if let Some(s) = tz
-            .with_ymd_and_hms(
-                date.year(),
-                date.month(),
-                date.day(),
-                minute / 60,
-                minute % 60,
-                0,
-            )
-            .earliest()
-        {
-            return s;
-        }
-    }
-    // No IANA zone skips two hours at midnight; fall back to UTC midnight.
-    tz.from_utc_datetime(&date.and_time(NaiveTime::MIN))
-}
-
-fn next_monday_midnight(now: DateTime<Tz>) -> DateTime<Tz> {
-    let mut candidate = next_midnight(now);
-    while candidate.weekday() != Weekday::Mon {
-        candidate = next_day_midnight(candidate);
-    }
-    candidate
-}
-
-fn next_month_first_midnight(now: DateTime<Tz>) -> DateTime<Tz> {
-    let mut candidate = next_midnight(now);
-    while candidate.day() != 1 {
-        candidate = next_day_midnight(candidate);
-    }
-    candidate
+/// forward at 24:00), the time the clock jumps to; where a fall-back repeats
+/// it, the earlier of the two.
+fn midnight_on(tz: &TimeZone, date: Date) -> Timestamp {
+    date.to_zoned_datetime(tz.clone())
+        .expect("a date before the year 9999")
+        .timestamp()
 }
 
 // ── Reset action ────────────────────────────────────────────────────
@@ -254,7 +211,7 @@ impl<C: Clock> GroupResetRunner<C> {
         let group = find_group(&self.pool, group_id)
             .await?
             .ok_or(ResetError::GroupNotFound { group_id })?;
-        let now_ms = self.clock.now().timestamp_millis();
+        let now_ms = self.clock.now().as_millisecond();
 
         if let Some(last) = group.last_round_reset_at {
             if now_ms - last < RESET_DEBOUNCE_MS {
@@ -310,7 +267,7 @@ impl<C: Clock> GroupResetRunner<C> {
     /// Refused within [`MANUAL_RESET_COOLDOWN_MS`] of the last manual reset.
     /// Returns the stamped time.
     pub async fn reset_now(&self, group: &PplnsGroupRow) -> Result<i64, ResetError> {
-        let now_ms = self.clock.now().timestamp_millis();
+        let now_ms = self.clock.now().as_millisecond();
         if let Some(last) = group.last_manual_round_reset_at {
             let retry_at_ms = last + MANUAL_RESET_COOLDOWN_MS;
             if now_ms < retry_at_ms {
@@ -329,8 +286,8 @@ impl<C: Clock> GroupResetRunner<C> {
     /// the groups could not be read; a failed single reset is logged.
     pub async fn reset_due_groups(
         &self,
-        since: DateTime<Utc>,
-        now: DateTime<Utc>,
+        since: Timestamp,
+        now: Timestamp,
     ) -> Result<(), ResetError> {
         for group in list_active_pplns_groups(&self.pool).await? {
             match scheduled_reset(&group) {
@@ -402,21 +359,25 @@ async fn wait_or_cancel(wait: Duration, cancel_rx: &mut watch::Receiver<bool>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration as ChronoDuration;
-    use chrono_tz::{
-        Europe::{Vienna, Zurich},
-        UTC,
-    };
+    use jiff::SignedDuration;
 
-    fn at_utc(year: i32, month: u32, day: u32, hour: u32, min: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(year, month, day, hour, min, 0)
+    const VIENNA: &str = "Europe/Vienna";
+    const ZURICH: &str = "Europe/Zurich";
+    const SANTIAGO: &str = "America/Santiago";
+    const UTC: &str = "UTC";
+
+    fn at_utc(year: i16, month: i8, day: i8, hour: i8, min: i8) -> Timestamp {
+        jiff::civil::date(year, month, day)
+            .at(hour, min, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
+            .timestamp()
     }
 
-    fn schedule(preset: RoundResetPreset, tz: Tz, interval_days: Option<u32>) -> ResetSchedule {
+    fn schedule(preset: RoundResetPreset, tz: &str, interval_days: Option<u32>) -> ResetSchedule {
         ResetSchedule {
             preset,
-            timezone: tz,
+            timezone: parse_timezone(tz).unwrap(),
             interval_days,
         }
     }
@@ -426,8 +387,8 @@ mod tests {
     fn next_fire_or_fail(
         schedule: ResetSchedule,
         last_reset_at_ms: Option<i64>,
-        now: DateTime<Utc>,
-    ) -> DateTime<Utc> {
+        now: Timestamp,
+    ) -> Timestamp {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(compute_next_fire(&schedule, last_reset_at_ms, now));
@@ -436,7 +397,7 @@ mod tests {
             .expect("compute_next_fire did not return")
     }
 
-    fn at_utc_ms(s: &str) -> DateTime<Utc> {
+    fn at_utc_ms(s: &str) -> Timestamp {
         s.parse().expect("valid RFC 3339 instant")
     }
 
@@ -446,21 +407,21 @@ mod tests {
     #[test]
     fn monthly_across_the_dst_fall_back_lands_on_the_first() {
         let now = at_utc_ms("2026-09-30T22:00:00.060Z"); // 1 Oct 00:00 Vienna
-        let next = next_fire_or_fail(schedule(RoundResetPreset::Monthly, Vienna, None), None, now);
+        let next = next_fire_or_fail(schedule(RoundResetPreset::Monthly, VIENNA, None), None, now);
         assert_eq!(next, at_utc(2026, 10, 31, 23, 0)); // 1 Nov 00:00 CET
     }
 
     #[test]
     fn weekly_across_the_dst_fall_back_lands_on_monday() {
         let now = at_utc_ms("2026-10-18T22:00:00.060Z"); // Mon 19 Oct 00:00 Zurich
-        let next = next_fire_or_fail(schedule(RoundResetPreset::Weekly, Zurich, None), None, now);
+        let next = next_fire_or_fail(schedule(RoundResetPreset::Weekly, ZURICH, None), None, now);
         assert_eq!(next, at_utc(2026, 10, 25, 23, 0)); // Mon 26 Oct 00:00 CET
     }
 
     #[test]
     fn daily_on_the_dst_fall_back_day_moves_to_the_next_day() {
         let now = at_utc_ms("2026-10-24T22:00:00.060Z"); // 25 Oct 00:00 Zurich
-        let next = next_fire_or_fail(schedule(RoundResetPreset::Daily, Zurich, None), None, now);
+        let next = next_fire_or_fail(schedule(RoundResetPreset::Daily, ZURICH, None), None, now);
         assert_eq!(next, at_utc(2026, 10, 25, 23, 0)); // 26 Oct 00:00 CET
     }
 
@@ -469,8 +430,8 @@ mod tests {
         let last = at_utc_ms("2026-10-24T22:00:00Z"); // 25 Oct 00:00 Zurich
         let now = at_utc_ms("2026-10-24T22:00:00.060Z");
         let next = next_fire_or_fail(
-            schedule(RoundResetPreset::Custom, Zurich, Some(1)),
-            Some(last.timestamp_millis()),
+            schedule(RoundResetPreset::Custom, ZURICH, Some(1)),
+            Some(last.as_millisecond()),
             now,
         );
         assert_eq!(next, at_utc(2026, 10, 25, 23, 0)); // 26 Oct 00:00 CET
@@ -527,7 +488,7 @@ mod tests {
 
     #[test]
     fn next_fire_daily_in_zurich_tz() {
-        let s = schedule(RoundResetPreset::Daily, Zurich, None);
+        let s = schedule(RoundResetPreset::Daily, ZURICH, None);
         // CEST: 00:00 local is 22:00 UTC the day before.
         let now = at_utc(2026, 5, 16, 12, 0);
         let next = compute_next_fire(&s, None, now);
@@ -541,8 +502,8 @@ mod tests {
         let now = at_utc(2026, 5, 16, 12, 0);
         let next = compute_next_fire(&s, None, now);
         assert_eq!(next, at_utc(2026, 5, 18, 0, 0));
-        let dt_local = next.with_timezone(&UTC);
-        assert_eq!(dt_local.weekday(), Weekday::Mon);
+        let local = next.to_zoned_datetime(TimeZone::UTC);
+        assert_eq!(local.weekday(), Weekday::Monday);
     }
 
     #[test]
@@ -565,10 +526,11 @@ mod tests {
     fn next_fire_custom_with_recent_last_reset_skips_until_interval_elapsed() {
         let s = schedule(RoundResetPreset::Custom, UTC, Some(7));
         let now = at_utc(2026, 5, 16, 12, 0);
-        let last_ms = (now - ChronoDuration::days(2)).timestamp_millis();
+        let last_ms = (now - SignedDuration::from_hours(2 * 24)).as_millisecond();
         let next = compute_next_fire(&s, Some(last_ms), now);
-        let last_dt = now - ChronoDuration::days(2);
-        let earliest = last_dt + ChronoDuration::days(7) - ChronoDuration::hours(12);
+        let last_dt = now - SignedDuration::from_hours(2 * 24);
+        let earliest =
+            last_dt + SignedDuration::from_hours(7 * 24) - SignedDuration::from_hours(12);
         assert!(
             next >= earliest,
             "next ({next}) should be ≥ earliest-due ({earliest})"
@@ -579,15 +541,14 @@ mod tests {
     /// is the following midnight; the precondition pins the gap exists.
     #[test]
     fn next_fire_on_a_day_without_midnight_does_not_panic() {
-        use chrono_tz::America::Santiago;
         assert!(
-            Santiago
-                .with_ymd_and_hms(2026, 9, 6, 0, 0, 0)
-                .single()
-                .is_none(),
+            parse_timezone(SANTIAGO)
+                .unwrap()
+                .to_ambiguous_timestamp(jiff::civil::date(2026, 9, 6).at(0, 0, 0, 0))
+                .is_ambiguous(),
             "precondition: 2026-09-06 00:00 does not exist in America/Santiago"
         );
-        let s = schedule(RoundResetPreset::Daily, Santiago, None);
+        let s = schedule(RoundResetPreset::Daily, SANTIAGO, None);
         // 12:00 local on the gap day (UTC-3 after the jump).
         let now = at_utc(2026, 9, 6, 15, 0);
         let next = compute_next_fire(&s, None, now);
@@ -598,15 +559,15 @@ mod tests {
     #[test]
     fn a_fire_is_due_in_exactly_one_tick_window() {
         let s = schedule(RoundResetPreset::Daily, UTC, None);
-        let before = at_utc(2026, 5, 16, 23, 59) + ChronoDuration::seconds(40);
-        let after = at_utc(2026, 5, 17, 0, 0) + ChronoDuration::seconds(10);
-        let later = after + ChronoDuration::seconds(30);
+        let before = at_utc(2026, 5, 16, 23, 59) + SignedDuration::from_secs(40);
+        let after = at_utc(2026, 5, 17, 0, 0) + SignedDuration::from_secs(10);
+        let later = after + SignedDuration::from_secs(30);
         assert!(is_due(&s, None, before, after), "the window holding 00:00");
         assert!(!is_due(&s, None, after, later), "the following window");
         assert!(!is_due(
             &s,
             None,
-            before - ChronoDuration::seconds(30),
+            before - SignedDuration::from_secs(30),
             before
         ));
     }
@@ -616,8 +577,8 @@ mod tests {
     #[test]
     fn the_preset_on_the_row_decides_whether_a_window_is_due() {
         // 2026-05-19 is a Tuesday.
-        let since = at_utc(2026, 5, 18, 23, 59) + ChronoDuration::seconds(40);
-        let now = at_utc(2026, 5, 19, 0, 0) + ChronoDuration::seconds(10);
+        let since = at_utc(2026, 5, 18, 23, 59) + SignedDuration::from_secs(40);
+        let now = at_utc(2026, 5, 19, 0, 0) + SignedDuration::from_secs(10);
         let daily = schedule(RoundResetPreset::Daily, UTC, None);
         let weekly = schedule(RoundResetPreset::Weekly, UTC, None);
         assert!(is_due(&daily, None, since, now));
@@ -627,10 +588,10 @@ mod tests {
     #[test]
     fn a_custom_window_is_due_only_once_the_interval_elapsed() {
         let s = schedule(RoundResetPreset::Custom, UTC, Some(3));
-        let since = at_utc(2026, 5, 16, 23, 59) + ChronoDuration::seconds(40);
-        let now = at_utc(2026, 5, 17, 0, 0) + ChronoDuration::seconds(10);
-        let one_day_ago = at_utc(2026, 5, 16, 0, 0).timestamp_millis();
-        let three_days_ago = at_utc(2026, 5, 14, 0, 0).timestamp_millis();
+        let since = at_utc(2026, 5, 16, 23, 59) + SignedDuration::from_secs(40);
+        let now = at_utc(2026, 5, 17, 0, 0) + SignedDuration::from_secs(10);
+        let one_day_ago = at_utc(2026, 5, 16, 0, 0).as_millisecond();
+        let three_days_ago = at_utc(2026, 5, 14, 0, 0).as_millisecond();
         assert!(!is_due(&s, Some(one_day_ago), since, now));
         assert!(is_due(&s, Some(three_days_ago), since, now));
     }

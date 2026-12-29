@@ -3,7 +3,7 @@
 //! Address-access template, sent by the API to an address's verified email
 //! when its holder asks for a link to set the address's password.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::content::EmailContent;
 use super::helpers::{
@@ -20,7 +20,7 @@ pub struct AddressAccessContext {
     /// Link carrying the address token.
     pub access_url: String,
     /// When the link expires.
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 const SUBJECT: &str = "Set the password for your address \u{2014} Blitz Pool";
@@ -91,14 +91,13 @@ fn render_text(ctx: &AddressAccessContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn ctx() -> AddressAccessContext {
         AddressAccessContext {
             address: "bc1qexampleaddress".to_string(),
             access_url: "https://blitzpool.example/address-access/bc1qexampleaddress/abc.def"
                 .to_string(),
-            expires_at: Utc.with_ymd_and_hms(2026, 5, 16, 12, 34, 56).unwrap(),
+            expires_at: "2026-05-16T12:34:56Z".parse::<Timestamp>().unwrap(),
         }
     }
 
