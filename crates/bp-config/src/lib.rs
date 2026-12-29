@@ -460,6 +460,7 @@ pub struct PplnsConfig {
     /// fewer recipients, more tx-fee room. Floored at
     /// `bp_pplns::MIN_COINBASE_WEIGHT_BUDGET`, below which nothing is
     /// publishable.
+    #[serde(deserialize_with = "coinbase_budget")]
     pub coinbase_weight_budget: u32,
     /// VarDiff floor for the PPLNS port (sub-ASIC hardware gate).
     pub min_difficulty: u64,
@@ -514,6 +515,23 @@ impl PplnsConfig {
     }
 }
 
+/// The largest coinbase weight budget (WU). A solved block's coinbase goes to
+/// bitcoin-core in TDP `SubmitSolution.coinbase_tx`, a `B0_64K` of at most
+/// 65 535 bytes: a larger coinbase could be mined on but not submitted. This is
+/// 64 000 bytes of outputs, which leaves room for the rest of the transaction.
+pub const MAX_COINBASE_WEIGHT_BUDGET: u32 = 256_000;
+
+fn coinbase_budget<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let budget = u32::deserialize(d)?;
+    if budget > MAX_COINBASE_WEIGHT_BUDGET {
+        return Err(serde::de::Error::custom(format!(
+            "a coinbase weight budget is at most {MAX_COINBASE_WEIGHT_BUDGET} WU, got {budget}: \
+             bitcoin-core takes no larger coinbase with a solved block"
+        )));
+    }
+    Ok(budget)
+}
+
 /// `[pplns.coinbase_autoscale]`: the budget steps multiplicatively between the
 /// parent's `coinbase_weight_budget` (floor) and `max_weight_budget`, with
 /// hysteresis, debounce and cooldown so it never flaps. See
@@ -527,6 +545,7 @@ pub struct CoinbaseAutoscaleConfig {
     pub enabled: bool,
     /// Hard upper bound in WU — the budget never rises above this. Required:
     /// autoscaling without a ceiling could reserve unbounded block space.
+    #[serde(deserialize_with = "coinbase_budget")]
     pub max_weight_budget: u32,
     /// Step up when utilization ≥ this fraction of the trim threshold
     /// (`0.85` = "15% before trimming"). Range `(down_threshold, 1.0]`.
@@ -632,7 +651,10 @@ pub struct SoloConfig {
     /// Coinbase weight reservation (WU) for the Solo template stream. Solo
     /// coinbases have 1–2 outputs, so a small value leaves the block to fee
     /// transactions. Sent to core over TDP; core clamps it to at least 2000 WU.
-    #[serde(default = "default_solo_coinbase_weight_budget")]
+    #[serde(
+        default = "default_solo_coinbase_weight_budget",
+        deserialize_with = "coinbase_budget"
+    )]
     pub coinbase_weight_budget: u32,
 }
 
@@ -663,7 +685,10 @@ pub struct GroupSoloConfig {
     /// ~50 members. Drives both the TDP reservation and the engine's trimmer,
     /// so blocks stay valid; under-sizing rolls trimmed members' payout into
     /// the fee output, costing fairness rather than validity.
-    #[serde(default = "default_group_solo_coinbase_weight_budget")]
+    #[serde(
+        default = "default_group_solo_coinbase_weight_budget",
+        deserialize_with = "coinbase_budget"
+    )]
     pub coinbase_weight_budget: u32,
     /// Smallest member output; smaller shares go to the fee output.
     #[serde(default = "default_group_solo_min_payout_sats")]
@@ -696,7 +721,10 @@ pub struct BlockpartyConfig {
     /// one output per member (~124–172 WU) plus the fee, default fits ~40.
     /// It is also the member ceiling: a join past what it fits is refused,
     /// so raise it before onboarding larger parties.
-    #[serde(default = "default_blockparty_coinbase_weight_budget")]
+    #[serde(
+        default = "default_blockparty_coinbase_weight_budget",
+        deserialize_with = "coinbase_budget"
+    )]
     pub coinbase_weight_budget: u32,
 }
 
@@ -1076,7 +1104,7 @@ mod tests {
     fn valid_autoscale() -> CoinbaseAutoscaleConfig {
         CoinbaseAutoscaleConfig {
             enabled: true,
-            max_weight_budget: 400_000,
+            max_weight_budget: 200_000,
             up_threshold: default_autoscale_up_threshold(),
             down_threshold: default_autoscale_down_threshold(),
             step_factor: default_autoscale_step_factor(),
@@ -1208,6 +1236,37 @@ mod tests {
         pplns
     }
 
+    /// Every budget has the ceiling, the autoscaler's included.
+    #[test]
+    fn a_budget_whose_coinbase_could_not_be_submitted_is_refused() {
+        let too_big = MAX_COINBASE_WEIGHT_BUDGET + 1;
+        let solo = |wu: u32| {
+            toml::from_str::<SoloConfig>(&format!("coinbase_weight_budget = {wu}")).is_ok()
+        };
+        let fixed = |wu: u32| format!("{MODE_FEE}coinbase_weight_budget = {wu}\n");
+        let auto = |wu: u32| {
+            toml::from_str::<CoinbaseAutoscaleConfig>(&format!("max_weight_budget = {wu}")).is_ok()
+        };
+        for (wu, taken) in [(MAX_COINBASE_WEIGHT_BUDGET, true), (too_big, false)] {
+            assert_eq!(solo(wu), taken, "solo {wu}");
+            assert_eq!(auto(wu), taken, "autoscale {wu}");
+            assert_eq!(toml::from_str::<GroupSoloConfig>(&fixed(wu)).is_ok(), taken);
+            assert_eq!(
+                toml::from_str::<BlockpartyConfig>(&fixed(wu)).is_ok(),
+                taken
+            );
+        }
+        let pplns = |wu: u32| {
+            toml::from_str::<PplnsConfig>(&fixed(wu))
+                .err()
+                .is_some_and(|e| e.to_string().contains("at most"))
+        };
+        assert!(
+            !pplns(MAX_COINBASE_WEIGHT_BUDGET) && pplns(too_big),
+            "pplns"
+        );
+    }
+
     #[test]
     fn active_autoscale_is_none_without_an_enabled_section() {
         assert!(pplns_with(None).active_autoscale().unwrap().is_none());
@@ -1225,7 +1284,7 @@ mod tests {
     fn active_autoscale_returns_a_valid_enabled_section() {
         let pplns = pplns_with(Some(valid_autoscale()));
         let auto = pplns.active_autoscale().unwrap().expect("section is on");
-        assert_eq!(auto.max_weight_budget, 400_000);
+        assert_eq!(auto.max_weight_budget, 200_000);
     }
 
     #[test]

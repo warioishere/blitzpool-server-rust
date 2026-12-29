@@ -166,6 +166,7 @@ async fn tdp_reconnects_after_bitcoind_restart() {
     );
 
     let while_away = submit(tdp.clone(), old_template).await;
+    let connected_while_away = tdp.is_connected();
 
     let node2 =
         RegtestNode::start_with(RegtestConfig::default().with_external_datadir(datadir.clone()))
@@ -191,6 +192,8 @@ async fn tdp_reconnects_after_bitcoind_restart() {
     }
     let new_after_restart = submit(tdp.clone(), new_template).await;
 
+    let connected_again = tdp.is_connected();
+
     // Clean up before asserting so a failed assert still tears down.
     tdp.shutdown().ok();
     node2.shutdown().await.ok();
@@ -201,6 +204,7 @@ async fn tdp_reconnects_after_bitcoind_restart() {
         "TDP worker must reconnect to the restarted bitcoin-node and emit a fresh \
          NewTemplate — without a pool restart"
     );
+    assert!(!connected_while_away && connected_again);
     assert!(before.is_ok(), "control: the node is up, {before:?}");
     for (when, result) in [("away", while_away), ("back", old_after_restart)] {
         assert!(

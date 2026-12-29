@@ -142,7 +142,7 @@ Configuration is **TOML-first** (parsed by `bp-config`), grouped into sections �
 |---|---|
 | `[tdp].socket_path` | bitcoin-core IPC socket for the template streams |
 | `[pplns].coinbase_weight_budget` | PPLNS budget **floor** (required; 50 000 WU in the example config); autoscaler grows from here |
-| `[pplns.coinbase_autoscale]` | Optional; `enabled`, `max_weight_budget` (ceiling), `up/down_threshold`, `step_factor`, debounce, cooldown, `sample_interval_secs` |
+| `[pplns.coinbase_autoscale]` | Optional; `enabled`, `max_weight_budget` (ceiling, at most 256 000 WU), `up/down_threshold`, `step_factor`, debounce, cooldown, `sample_interval_secs` |
 | `[pplns]` / `[group_solo]` (Team Mining) / `[blockparty]` | Presence switches the mode on; absent means off. Solo is always on |
 | `[solo]` / `[pplns]` / `[group_solo]` / `[blockparty]` `.fee_address` + `.fee_percent` | Each mode's own pool fee (optional on Solo) |
 | `[solo]` / `[group_solo]` / `[blockparty]` `.coinbase_weight_budget` | Per-mode fixed alt-stream reservations (Team Mining default 10 000 WU ≈ 50 members, Blockparty default 8 000 WU ≈ 40). For Team Mining and Blockparty this is also the member ceiling: a join past what it fits is refused |

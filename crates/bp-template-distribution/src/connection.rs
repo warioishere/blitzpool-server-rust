@@ -63,6 +63,10 @@ impl LiveConnection {
         self.0.store(0, Ordering::Release);
     }
 
+    pub(crate) fn is_up(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
+
     /// Whether the live connection issued `template_id`.
     pub(crate) fn issued(&self, template_id: u64) -> bool {
         match self.0.load(Ordering::Acquire) {

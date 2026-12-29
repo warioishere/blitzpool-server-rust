@@ -115,6 +115,12 @@ impl TdpHandle {
             .map_err(|_| TdpError::WorkerChannelClosed)
     }
 
+    /// Whether the node is connected. A request made while it is not waits for
+    /// the next connection.
+    pub fn is_connected(&self) -> bool {
+        self.inner.live.is_up()
+    }
+
     pub async fn set_coinbase_constraints(
         &self,
         constraints: TdpCoinbaseConstraints,

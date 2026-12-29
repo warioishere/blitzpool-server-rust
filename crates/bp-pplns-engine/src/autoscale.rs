@@ -197,7 +197,7 @@ impl Autoscaler {
 mod tests {
     use super::*;
 
-    /// Recommended production policy: 85% / 50% / ±15%, floor 50k, ceiling 400k.
+    /// 85% / 50% / ±15%, with a band wide enough for many steps.
     fn params() -> AutoscaleParams {
         AutoscaleParams {
             floor: 50_000,

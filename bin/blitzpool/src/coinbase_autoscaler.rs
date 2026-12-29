@@ -4,7 +4,8 @@
 //! Goal: *trimmer budget ≤ bitcoin-core reservation*, so a raise asks core
 //! first and a cut moves the trimmer first; an issued job keeps the coinbase
 //! it was built with. A cut holds that at every instant. A raise does not:
-//! the request to core is only queued when the trimmer moves, so until the
+//! the request to core is only queued when the trimmer moves (and none is
+//! made while the node is away), so until the
 //! template built under the larger reservation reaches a connection, a job
 //! can pair the previous template with the larger cut. The value persists in
 //! Redis. A process that builds PPLNS distributions without holding
@@ -57,16 +58,16 @@ fn params_from_config(cfg: &CoinbaseAutoscaleConfig, floor: u32) -> AutoscalePar
 }
 
 /// Apply `new_budget`, coupling the trimmer budget to bitcoin-core's
-/// reservation in the order the module doc describes, then persist. Returns
-/// nothing: an aborted raise leaves `live` unchanged, and the caller reads
-/// what took effect back from `live`.
+/// reservation in the order the module doc describes, then persist. An aborted
+/// raise leaves `live` unchanged; the caller reads what took effect back from
+/// it. `false` when the budget in force is not the persisted one.
 async fn apply_budget(
     new_budget: u32,
     live: &LiveBudget,
     engine: &PplnsEngine,
     tdp: &TdpHandle,
     redis: &mut ConnectionManager,
-) {
+) -> bool {
     let current = live.get();
     let c = bp_mining_job::coinbase_constraints_for_budget(new_budget);
 
@@ -101,15 +102,26 @@ async fn apply_budget(
         }
     };
 
-    if applied {
-        if let Err(e) = write_coinbase_budget(redis, BUDGET_KEY, new_budget).await {
-            warn!(error = %e, new_budget,
-                "autoscale: persisting budget to Redis failed; runtime value still applied");
+    if !applied {
+        return true;
+    }
+    info!(
+        current,
+        new_budget, "autoscale: coinbase weight budget changed"
+    );
+    persist(redis, new_budget).await
+}
+
+/// `false` when the write failed. The follower and the next boot read this
+/// key, so the driver tries again until it holds the budget in force.
+async fn persist(redis: &mut ConnectionManager, budget: u32) -> bool {
+    match write_coinbase_budget(redis, BUDGET_KEY, budget).await {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(error = %e, budget,
+                "autoscale: persisting the budget failed; it applies, and the write is retried");
+            false
         }
-        info!(
-            current,
-            new_budget, "autoscale: coinbase weight budget changed"
-        );
     }
 }
 
@@ -155,9 +167,10 @@ pub(crate) enum BudgetSide<'a> {
 }
 
 /// Gate + spawn this process's side of the autoscaler. Returns `None` (budget stays fixed at `coinbase_weight_budget`) when
-/// the feature is off or misconfigured. A misconfig is logged but **never
-/// fatal**: a bad threshold must not stop mining; the fixed budget is the safe
-/// fallback. The gate is [`PplnsConfig::active_autoscale`], the same one
+/// the feature is off or misconfigured. A bad threshold is logged and must not
+/// stop mining; the fixed budget is the safe fallback. (A budget over
+/// `bp_config::MAX_COINBASE_WEIGHT_BUDGET` does not get here: the config does
+/// not load.) The gate is [`PplnsConfig::active_autoscale`], the same one
 /// [`boot_budget`] seeds from. The engine exists exactly when `[pplns]` does.
 pub(crate) async fn maybe_spawn(
     pplns_cfg: Option<&PplnsConfig>,
@@ -269,9 +282,7 @@ async fn spawn(
     let sample_interval = Duration::from_secs(cfg.sample_interval_secs);
 
     let effective = live.get();
-    if let Err(e) = write_coinbase_budget(&mut redis, BUDGET_KEY, effective).await {
-        warn!(error = %e, effective, "autoscale: persisting the boot budget failed");
-    }
+    let mut persisted = persist(&mut redis, effective).await;
     info!(
         floor = params.floor,
         ceiling = params.ceiling,
@@ -298,26 +309,38 @@ async fn spawn(
                         break;
                     }
                 }
-                _ = ticker.tick() => {
+                // Inside the select, so a write Redis never answers cannot
+                // hold up shutdown.
+                _ = async {
+                    ticker.tick().await;
+                    if !persisted {
+                        persisted = persist(&mut redis, live.get()).await;
+                    }
                     // Skip ticks with no fresh distribution (quiet pool): a
                     // stale sample carries no new information.
                     let seq = live.sample_seq();
                     if seq == last_seq {
-                        continue;
+                        return;
                     }
                     last_seq = seq;
-                    let Some(sample) = live.latest_sample() else { continue; };
+                    // While the node is away a raise would wait for the next
+                    // connection, which starts on templates with the smaller
+                    // reservation.
+                    if !tdp.is_connected() {
+                        return;
+                    }
+                    let Some(sample) = live.latest_sample() else { return; };
                     let now_secs = started.elapsed().as_secs();
                     if let AutoscaleDecision::SetBudget(n) =
                         autoscaler.observe(sample.utilization(), now_secs)
                     {
-                        apply_budget(n, &live, &engine, &tdp, &mut redis).await;
+                        persisted &= apply_budget(n, &live, &engine, &tdp, &mut redis).await;
                         // Resync the control core to what actually took effect:
                         // an aborted raise leaves the budget below what
                         // observe() assumed.
                         autoscaler.set_current_budget(live.get());
                     }
-                }
+                } => {}
             }
         }
         info!("autoscale: driver task stopped");
