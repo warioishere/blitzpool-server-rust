@@ -220,7 +220,7 @@ async fn mode(
 
 /// Full fee / coinbase-shape / port-gate breakdown the UI renders on
 /// the PPLNS info page. The structural weight numbers and the dust
-/// floor come from `bp-pplns::weight`; max-output counts are derived
+/// floor come from `bp_pplns::coinbase_weight`; max-output counts are derived
 /// from the configured weight budget.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

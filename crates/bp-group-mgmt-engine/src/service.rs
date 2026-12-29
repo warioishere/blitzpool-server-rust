@@ -341,7 +341,7 @@ impl GroupService {
 
         let now = now_ms();
         let mut tx = self.pool.begin().await.map_err(bp_db::DbError::from)?;
-        // Count inside the TX so a concurrent add can't slip past the cap.
+        // Not locked: two adds at the last free seat can both pass.
         let current = bp_db::count_pplns_group_members_for_group(&mut *tx, group_id).await?;
         if current >= max_members {
             return Err(GroupServiceError::GroupFull); // tx rolls back on drop

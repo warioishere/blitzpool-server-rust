@@ -32,7 +32,7 @@ bp-vardiff = { workspace = true }
 # use in one place instead of spreading `counter!` across the servers.
 bp-metrics = { workspace = true }
 # Job-lifecycle math (retire-not-clear, classify, age_entries) is shared
-# with bp-stratum-v2 — extracted as a pure-math leaf 2026-05-16.
+# with bp-stratum-v2 — a pure-math leaf.
 bp-jobs-lifecycle = { workspace = true }
 # Protocol-agnostic accepted-share hook surface. SV1's per-protocol
 # `AcceptedShareSink` here is layered above the shared trait so engines

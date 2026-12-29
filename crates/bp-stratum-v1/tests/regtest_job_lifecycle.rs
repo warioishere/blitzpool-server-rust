@@ -167,40 +167,33 @@ async fn sv1_job_lifecycle_stale_and_pruning_against_regtest() {
     );
 
     // ── 5. Aging bounds the registry across block changes ────────────
+    // Two block changes above, three here and one after the retention: each
+    // registers a job on a template of its own. How many are left before the
+    // last pass depends on how fast the blocks came.
+    const BLOCK_JOBS: usize = 6;
     for _ in 0..3 {
         height = generate_and_assert_height(&node, height).await;
         let _ = wait_for_notify(&mut reader, true).await;
     }
-    let registry = server.job_registry();
-    let peak_jobs = registry.job_count();
-    let peak_templates = registry.template_count();
-    assert!(peak_jobs >= 4, "expected several jobs registered by now");
-
     // Let the earlier retirements pass retention, then one more block —
     // its broadcast runs the aging pass.
     tokio::time::sleep(Duration::from_millis(RETENTION_MS + 700)).await;
     let _final_height = generate_and_assert_height(&node, height).await;
     let _ = wait_for_notify(&mut reader, true).await;
 
-    let final_jobs = registry.job_count();
-    let final_templates = registry.template_count();
+    let registry = server.job_registry();
+    let jobs = registry.job_count();
+    let templates = registry.template_count();
     assert!(
-        final_jobs < peak_jobs,
-        "aging must shrink the job map (peak {peak_jobs} → {final_jobs})"
+        jobs < BLOCK_JOBS,
+        "aging must drop jobs: {jobs} left of at least {BLOCK_JOBS}"
     );
     assert!(
-        final_templates < peak_templates,
-        "aging must shrink the template map (peak {peak_templates} → {final_templates})"
-    );
-    assert!(
-        final_jobs <= 6,
-        "job map must stay bounded near the min-retained floor, got {final_jobs}"
+        templates < BLOCK_JOBS,
+        "aging must drop templates: {templates} left of at least {BLOCK_JOBS}"
     );
 
-    eprintln!(
-        "[job-lifecycle] jobs {peak_jobs}→{final_jobs}, templates \
-         {peak_templates}→{final_templates}, height {_final_height}"
-    );
+    eprintln!("[job-lifecycle] {jobs} jobs, {templates} templates left at height {_final_height}");
 
     // ── teardown ──────────────────────────────────────────────────────
     drop(write);

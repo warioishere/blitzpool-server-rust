@@ -66,13 +66,13 @@ pub fn decode_jdp_inbound(msg: AnyMessage<'_>) -> Result<Option<InboundJdpFrame>
 fn decode_job_declaration(m: JobDeclaration<'_>) -> Result<InboundJdpFrame, CodecError> {
     match m {
         JobDeclaration::AllocateMiningJobToken(m) => {
-            Ok(InboundJdpFrame::AllocateMiningJobToken(decode_allocate(m)?))
+            Ok(InboundJdpFrame::AllocateMiningJobToken(decode_allocate(m)))
         }
         JobDeclaration::DeclareMiningJob(m) => {
             Ok(InboundJdpFrame::DeclareMiningJob(decode_declare(m)?))
         }
         JobDeclaration::ProvideMissingTransactionsSuccess(m) => Ok(
-            InboundJdpFrame::ProvideMissingTransactionsSuccess(decode_provide_success(m)?),
+            InboundJdpFrame::ProvideMissingTransactionsSuccess(decode_provide_success(m)),
         ),
         JobDeclaration::PushSolution(m) => {
             Ok(InboundJdpFrame::PushSolution(decode_push_solution(m)?))
@@ -85,13 +85,11 @@ fn decode_job_declaration(m: JobDeclaration<'_>) -> Result<InboundJdpFrame, Code
 
 // ── Per-variant decoders ────────────────────────────────────────────
 
-fn decode_allocate(
-    m: Sv2AllocateMiningJobToken<'_>,
-) -> Result<AllocateMiningJobTokenInput, CodecError> {
-    Ok(AllocateMiningJobTokenInput {
+fn decode_allocate(m: Sv2AllocateMiningJobToken<'_>) -> AllocateMiningJobTokenInput {
+    AllocateMiningJobTokenInput {
         request_id: m.request_id,
         user_identifier: m.user_identifier.as_str().to_string(),
-    })
+    }
 }
 
 fn decode_declare(m: Sv2DeclareMiningJob<'_>) -> Result<DeclareMiningJobInput, CodecError> {
@@ -113,16 +111,16 @@ fn decode_declare(m: Sv2DeclareMiningJob<'_>) -> Result<DeclareMiningJobInput, C
 
 fn decode_provide_success(
     m: Sv2ProvideMissingTransactionsSuccess<'_>,
-) -> Result<ProvideMissingTransactionsSuccessInput, CodecError> {
+) -> ProvideMissingTransactionsSuccessInput {
     let transaction_list: Vec<Vec<u8>> = m
         .transaction_list
         .iter_bytes()
         .map(|b| b.to_vec())
         .collect();
-    Ok(ProvideMissingTransactionsSuccessInput {
+    ProvideMissingTransactionsSuccessInput {
         request_id: m.request_id,
         transaction_list,
-    })
+    }
 }
 
 fn decode_push_solution(m: Sv2PushSolution<'_>) -> Result<PushSolutionInput, CodecError> {

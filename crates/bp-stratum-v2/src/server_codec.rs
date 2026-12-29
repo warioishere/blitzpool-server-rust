@@ -90,7 +90,7 @@ fn decode_mining_message(m: Mining<'_>) -> Result<InboundMiningFrame, CodecError
         Mining::UpdateChannel(m) => {
             Ok(InboundMiningFrame::UpdateChannel(decode_update_channel(m)?))
         }
-        Mining::CloseChannel(m) => Ok(InboundMiningFrame::CloseChannel(decode_close_channel(m)?)),
+        Mining::CloseChannel(m) => Ok(InboundMiningFrame::CloseChannel(decode_close_channel(m))),
         Mining::SubmitSharesStandard(m) => Ok(InboundMiningFrame::SubmitSharesStandard(
             decode_submit_shares_standard(m),
         )),
@@ -139,11 +139,11 @@ fn decode_update_channel(m: Sv2UpdateChannel<'_>) -> Result<UpdateChannelInput, 
     })
 }
 
-fn decode_close_channel(m: Sv2CloseChannel<'_>) -> Result<CloseChannelInput, CodecError> {
-    Ok(CloseChannelInput {
+fn decode_close_channel(m: Sv2CloseChannel<'_>) -> CloseChannelInput {
+    CloseChannelInput {
         channel_id: m.channel_id,
         reason_code: m.reason_code.as_str().to_string(),
-    })
+    }
 }
 
 fn decode_submit_shares_standard(m: Sv2SubmitSharesStandard) -> SubmitSharesStandardInput {

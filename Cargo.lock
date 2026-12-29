@@ -751,15 +751,12 @@ dependencies = [
  "bp-group-mgmt-engine",
  "bp-mining-job",
  "bp-regtest-harness",
- "bp-share",
  "bp-template-distribution",
  "bp-test-support",
  "chrono",
- "hex",
  "sqlx",
  "thiserror 2.0.27",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -768,7 +765,6 @@ name = "bp-client-live"
 version = "2.4.6"
 dependencies = [
  "bp-common",
- "bp-test-support",
  "redis",
  "thiserror 2.0.27",
  "tokio",
@@ -918,7 +914,6 @@ version = "2.4.6"
 dependencies = [
  "reqwest",
  "rustls",
- "tokio",
 ]
 
 [[package]]
@@ -957,7 +952,6 @@ dependencies = [
  "bp-template-distribution",
  "bp-test-support",
  "hex",
- "proptest",
  "thiserror 2.0.27",
  "tokio",
 ]

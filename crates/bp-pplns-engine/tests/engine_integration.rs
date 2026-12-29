@@ -1040,10 +1040,6 @@ async fn spawn_core_skips_crons_but_build_distribution_works() {
     cleanup(&pool, prefix).await;
 }
 
-// Silence "unused: AddressId" if a future test wants it directly.
-#[allow(dead_code)]
-fn _force_use(_: AddressId) {}
-
 // ── An unresolvable fingerprint finds nothing, never another snapshot ──
 // The shared last-writer-wins key may hold a distribution the coinbase did
 // not pay, and booking it would pass the reward check unnoticed.

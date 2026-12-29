@@ -26,6 +26,9 @@ use tracing::{error, info, warn};
 /// The node could not be asked: its IPC connection is gone.
 const ERR_INTERNAL: &str = "internal-error";
 
+/// How often a boot that waits for the node says so.
+const CONNECT_REMINDER: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(crate) struct ProductionJobValidator {
     requests: async_channel::Sender<JdRequest>,
     /// Cancelled once the connection ended. Requests still queued then are
@@ -54,8 +57,20 @@ impl ProductionJobValidator {
             .name("bp-jdp-worker".into())
             .spawn(move || run_worker(socket_path, request_rx, worker_ended, ready_tx))
             .map_err(|e| format!("cannot spawn the job-declaration worker: {e}"))?;
-        ready_rx
-            .await
+        // A node in initial block download answers only once it is done, which
+        // can take days; without a word the boot would look stuck.
+        let mut ready_rx = ready_rx;
+        let ready = loop {
+            match tokio::time::timeout(CONNECT_REMINDER, &mut ready_rx).await {
+                Ok(ready) => break ready,
+                Err(_) => warn!(
+                    socket = shown_path,
+                    "jdp: still waiting for bitcoin-core's job-declaration IPC — is the node in \
+                     initial block download?"
+                ),
+            }
+        };
+        ready
             .unwrap_or_else(|_| Err("the worker thread died".into()))
             .map_err(|e| {
                 format!("cannot reach bitcoin-core's job-declaration IPC at {shown_path}: {e}")

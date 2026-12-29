@@ -348,10 +348,6 @@ fn test_engine_config(fee_addr: &str) -> PplnsEngineConfig {
     }
 }
 
-// Keeps the `AddressId` import used.
-#[allow(dead_code)]
-fn _force_addr_id(_: AddressId) {}
-
 const REDIS_TEST_DB_LEDGER: u8 = 2;
 
 /// The ledger books exactly what the accepted coinbase paid, via the job's

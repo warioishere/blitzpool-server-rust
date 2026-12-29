@@ -13,7 +13,7 @@ workspace = true
 
 # Shared helpers for the regtest / integration test suites. Pure
 # test-support — only ever a `dev-dependency` of other crates. Houses the
-# previously copy-pasted helpers (poll_for_height, brute_force_nonce,
+# helpers (poll_for_height, brute_force_nonce,
 # wait_for_paired_template, the redis/PG connect-or-skip gates, …) so a
 # change lands in one place instead of ~15 test files.
 [dependencies]

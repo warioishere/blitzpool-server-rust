@@ -36,7 +36,7 @@ async-trait = { workspace = true }
 # lock: ~2× faster uncontended, no poisoning overhead.
 parking_lot = { workspace = true }
 
-# I/O backends — direct clients, no trait abstraction (decision 2026-05-16:
+# I/O backends — direct clients, no trait abstraction (the
 # tests run against docker-Redis analogous to docker-PG, no mock layer).
 redis = { workspace = true }
 sqlx = { workspace = true }

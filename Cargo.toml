@@ -79,7 +79,6 @@ arc-swap = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 thiserror = "2"
-anyhow = "1"
 
 # Serialization / wire
 serde = { version = "1", features = ["derive"] }
@@ -87,7 +86,6 @@ serde = { version = "1", features = ["derive"] }
 # Declared explicitly here rather than relying on cross-crate feature
 # unification, so `-p <crate> --tests` subset builds also see it.
 serde_json = { version = "1", features = ["raw_value"] }
-simd-json = { version = "0.17", default-features = false, features = ["serde_impl", "swar-number-parsing"] }
 bytes = "1"
 hex = "0.4"
 faster-hex = { version = "2", default-features = false, features = ["std"] }

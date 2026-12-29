@@ -18,9 +18,8 @@ const P2PKH_OUTPUT_BYTES: u32 = 34;
 /// Legacy sigops weigh this much in a block's sigop cost.
 const WITNESS_SCALE_FACTOR: u32 = 4;
 
-/// The bitcoin-core reservation for a coinbase weight budget. Boot, the
-/// autoscaler and the Blockparty reservation all take it from here, so
-/// core's reservation never drifts from what the trimmer fits.
+/// The bitcoin-core reservation for a coinbase weight budget. Boot and the
+/// autoscaler both take it from here, so core's reservation never drifts from what the trimmer fits.
 pub fn coinbase_constraints_for_budget(weight_budget: u32) -> TdpCoinbaseConstraints {
     // Non-witness outputs weigh ~4 × bytes; ceil errs on the side of more
     // headroom.
