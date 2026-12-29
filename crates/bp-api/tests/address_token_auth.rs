@@ -199,7 +199,7 @@ async fn a_token_for_another_address_is_refused() {
 async fn with_the_check_off_a_request_without_a_token_goes_through() {
     let app = app(unconnected_pool(), AddressAuth::Off(None));
     for route in body_routes() {
-        let (status, body) = post(&app, &route.uri, None, (route.body)(ADDRESS)).await;
+        let (status, body) = post(&app, &route.uri, None, (route.body)(BASE58)).await;
         assert_eq!(
             status,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -224,7 +224,7 @@ async fn the_matching_token_reaches_the_handlers_own_checks() {
     };
     let app = app(pool, required());
     for route in body_routes() {
-        let (status, body) = post(&app, &route.uri, Some(TOKEN), (route.body)(ADDRESS)).await;
+        let (status, body) = post(&app, &route.uri, Some(BASE58_TOKEN), (route.body)(BASE58)).await;
         assert_eq!(
             status,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -233,6 +233,28 @@ async fn the_matching_token_reaches_the_handlers_own_checks() {
         );
         assert_ne!(body, json!({ "error": "login required" }), "{}", route.name);
     }
+}
+
+/// An email binds to an address of the pool's network and nothing else. The
+/// token check takes `address.worker` for the address, so the handler has to
+/// refuse it.
+#[tokio::test]
+async fn an_email_does_not_bind_to_an_address_with_a_suffix() {
+    let app = app(unconnected_pool(), AddressAuth::Off(None));
+    let register = |address: String| {
+        let body = json!({ "address": address, "email": "miner@example.com" });
+        post(&app, "/api/email/register", None, body)
+    };
+    for bad in [format!("{BASE58}.x"), ADDRESS.to_string()] {
+        let (status, body) = register(bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert!(
+            body.to_string().contains("invalid-address"),
+            "{bad}: {body}"
+        );
+    }
+    let (status, body) = register(BASE58.to_string()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "control: {body}");
 }
 
 /// With the matching token a push write passes the check, revocation lookup

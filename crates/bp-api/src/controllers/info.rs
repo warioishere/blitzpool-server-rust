@@ -4,6 +4,7 @@
 
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     response::Json,
     routing::get,
     Router,
@@ -17,6 +18,7 @@ use bp_mining_mode::MiningModeResult;
 use serde::Serialize;
 
 use crate::error::ApiError;
+use crate::middleware::require_address_token;
 use crate::response_cache::{JsonBytes, TtlKind};
 use crate::state::{AppState, SharedState};
 
@@ -324,8 +326,8 @@ struct ClientBlockTemplateResponse {
     /// Set for the two group modes, `group-solo` and `blockparty`.
     #[serde(skip_serializing_if = "Option::is_none")]
     group_id: Option<String>,
-    /// Zero-nonce preview block; empty when payouts are unknown or assembly
-    /// fails, and the panel then renders only the template and mode.
+    /// Zero-nonce preview block; empty when payouts are unknown, not the
+    /// caller's to see (see [`PreviewViewer`]) or assembly fails, and the panel then renders only the template and mode.
     block_hex: String,
     /// Witness form, zero extranonces; same fallback as `block_hex`.
     coinbase_tx_hex: String,
@@ -422,6 +424,59 @@ impl PayoutPreview {
     }
 }
 
+/// Who else a Team's or Blockparty's coinbase pays is its members' business:
+/// their rosters show masked addresses, and one known member address must not
+/// open the rest. The holder of the asked address sees the preview in full,
+/// since its own miner is sent that coinbase.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewViewer {
+    Holder,
+    Public,
+}
+
+impl PreviewViewer {
+    async fn of_request(
+        s: &AppState,
+        headers: &HeaderMap,
+        addr: &bp_common::AddressId,
+    ) -> Result<Self, ApiError> {
+        match require_address_token(s, headers, addr.as_str()).await {
+            Ok(_) => Ok(Self::Holder),
+            Err(ApiError::LoginRequired) => Ok(Self::Public),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The two views are cached apart, both under the address's own prefix so
+    /// one invalidation drops them. The space is what keeps them apart: an
+    /// [`bp_common::AddressId`] holds none, so no requested "address" can spell
+    /// the holder's key.
+    fn cache_key(self, prefix: &str, addr: &bp_common::AddressId) -> String {
+        match self {
+            Self::Holder => format!("{prefix}{} holder", addr.as_str()),
+            Self::Public => format!("{prefix}{}", addr.as_str()),
+        }
+    }
+
+    fn sees_members_of(self, mode: MiningModeResult) -> bool {
+        match mode {
+            MiningModeResult::Solo | MiningModeResult::Pplns => true,
+            MiningModeResult::GroupSolo(_) | MiningModeResult::Blockparty(_) => {
+                self == Self::Holder
+            }
+        }
+    }
+}
+
+/// `shown` as it is for the asked address, shortened for any other.
+fn masked_unless_own(shown: String, own: &bp_common::AddressId) -> String {
+    if shown == own.as_str() {
+        shown
+    } else {
+        bp_common::short_address(&shown)
+    }
+}
+
 /// Each output of `entries` with its share of `reward_sats`.
 fn payout_information(
     entries: Vec<bp_mining_job::PayoutEntry>,
@@ -433,14 +488,22 @@ fn payout_information(
         .collect()
 }
 
+fn mask_members(payouts: &mut [PayoutInfoEntry], own: &bp_common::AddressId) {
+    for payout in payouts {
+        payout.address = masked_unless_own(std::mem::take(&mut payout.address), own);
+    }
+}
+
 async fn client_block_template(
     State(state): State<SharedState>,
     Path(address): Path<String>,
+    headers: HeaderMap,
 ) -> Result<JsonBytes, ApiError> {
     use bp_common::AddressId;
 
     let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
-    let key = format!("{CLIENT_BLOCK_TEMPLATE_PREFIX}{}", addr.as_str());
+    let viewer = PreviewViewer::of_request(&state, &headers, &addr).await?;
+    let key = viewer.cache_key(CLIENT_BLOCK_TEMPLATE_PREFIX, &addr);
     let s = state.clone();
     let bytes = state
         .cache
@@ -456,14 +519,20 @@ async fn client_block_template(
                 let tag = coinbase_tag_for(&s.pool, preview.mode).await?;
                 let built = preview.built.with_coinbase_tag(tag);
                 let identifier = built.coinbase_identifier(&s.pool_identifier);
-                let payouts = payout_information(built.entries, reward_sats);
+                let mut payouts = payout_information(built.entries, reward_sats);
+                let mut finder = preview.finder;
+                let sees_members = viewer.sees_members_of(preview.mode);
 
-                let (coinbase_tx_hex, block_hex) = if payouts.is_empty() {
+                let (coinbase_tx_hex, block_hex) = if payouts.is_empty() || !sees_members {
                     (String::new(), String::new())
                 } else {
                     assemble_block_preview(&template, &payouts, s.network, &identifier)
                         .unwrap_or_else(|_| (String::new(), String::new()))
                 };
+                if !sees_members {
+                    mask_members(&mut payouts, &addr);
+                    finder = finder.map(|f| masked_unless_own(f, &addr));
+                }
                 Ok(ClientBlockTemplateResponse {
                     block_template: template,
                     mode: preview.mode.mode().as_str(),
@@ -471,7 +540,7 @@ async fn client_block_template(
                     group_id: preview.mode.group_id().map(|g| g.to_string()),
                     block_hex,
                     coinbase_tx_hex,
-                    preview_finder: preview.finder,
+                    preview_finder: finder,
                 })
             },
         )
@@ -491,11 +560,13 @@ struct NextBlockPayoutsResponse {
 async fn client_next_block_payouts(
     State(state): State<SharedState>,
     Path(address): Path<String>,
+    headers: HeaderMap,
 ) -> Result<JsonBytes, ApiError> {
     use bp_common::AddressId;
 
     let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
-    let key = format!("{CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX}{}", addr.as_str());
+    let viewer = PreviewViewer::of_request(&state, &headers, &addr).await?;
+    let key = viewer.cache_key(CLIENT_NEXT_BLOCK_PAYOUTS_PREFIX, &addr);
     let s = state.clone();
     let bytes = state
         .cache
@@ -505,9 +576,13 @@ async fn client_next_block_payouts(
             async move {
                 let reward_sats = template_reward_sats(&fetch_block_template(&s).await?);
                 let preview = PayoutPreview::build(&s, &addr, reward_sats).await?;
+                let mut payouts = payout_information(preview.built.entries, reward_sats);
+                if !viewer.sees_members_of(preview.mode) {
+                    mask_members(&mut payouts, &addr);
+                }
                 Ok(NextBlockPayoutsResponse {
                     mode: preview.mode.mode().as_str(),
-                    payout_information: payout_information(preview.built.entries, reward_sats),
+                    payout_information: payouts,
                 })
             },
         )

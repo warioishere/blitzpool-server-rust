@@ -16,6 +16,7 @@ use base64::Engine;
 use bp_common::AddressId;
 use serde::{Deserialize, Serialize};
 
+use crate::controllers::address_ownership::parse_supported_address;
 use crate::email_hooks::{BindingChangeContext, VerificationContext};
 use crate::error::ApiError;
 use crate::middleware::address_auth::revoked_since;
@@ -65,8 +66,10 @@ async fn register(
     // Canonicalise (lowercase bech32, preserve Base58) so the binding is keyed
     // identically to what every verification gate looks up — otherwise a
     // mixed-case Base58 / upper-case bech32 email binding would never match.
-    let address = AddressId::normalized(&body.address)
-        .map_err(|_| email_error("invalid-address", StatusCode::BAD_REQUEST))?;
+    // A real address of this network and nothing after it: the token check
+    // above takes `address.worker` for the address, and a binding for that
+    // could join a party whose coinbase then has an output nobody can build.
+    let address = parse_supported_address(&body.address, state.network)?;
     let email = body.email.trim().to_ascii_lowercase();
     if !is_email_shape(&email) {
         return Err(email_error("invalid-email", StatusCode::BAD_REQUEST));
