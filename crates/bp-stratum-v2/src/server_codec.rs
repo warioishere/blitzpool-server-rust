@@ -61,7 +61,8 @@ pub enum InboundMiningFrame {
 
 /// Translate one wire-shape SV2 message into an [`InboundMiningFrame`].
 /// `Ok(None)` is "not a mining-server message" (log + ignore); `Err` is a
-/// malformed frame, which is dropped while the connection survives.
+/// malformed frame, which closes the connection, or a message of the other
+/// sub-protocol, which is passed over.
 pub fn decode_mining_inbound(
     msg: AnyMessage<'_>,
 ) -> Result<Option<InboundMiningFrame>, CodecError> {

@@ -12,6 +12,7 @@ use bitcoin::Network;
 use bp_regtest_harness::{RegtestConfig, RegtestNode};
 use bp_share::Difficulty;
 use bp_stratum_v2::bridge::JdpDeclaredJobRegistry;
+use bp_stratum_v2::extensions::SV2_EXTENSION_TYPE_WORKER_ID;
 use bp_stratum_v2::hooks::MiningServerHooks;
 use bp_stratum_v2::mining::client::PortConfig;
 use bp_stratum_v2::noise::NoiseConfig;
@@ -19,9 +20,17 @@ use bp_stratum_v2::server::{ServerConfig, StratumV2MiningServer};
 use bp_template_distribution::{TdpConfig, TdpHandle};
 use stratum_apps::key_utils::Secp256k1PublicKey;
 use stratum_apps::network_helpers::connect_with_noise;
+use stratum_core::binary_sv2::to_bytes;
+use stratum_core::codec_sv2::SerializedFrame;
 use stratum_core::common_messages_sv2::{Protocol, SetupConnectionOwned};
-use stratum_core::mining_sv2::OpenExtendedMiningChannelOwned;
-use stratum_core::parsers_sv2::{AnyMessageOwned, CommonMessagesOwned, MiningOwned};
+use stratum_core::extensions_sv2::RequestExtensionsOwned;
+use stratum_core::mining_sv2::{
+    OpenExtendedMiningChannelOwned, SubmitSharesExtendedOwned, MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+};
+use stratum_core::parsers_sv2::{
+    AnyMessageOwned, CommonMessagesOwned, ExtensionsNegotiationOwned, ExtensionsOwned, MiningOwned,
+    Tlv,
+};
 use tokio::net::{TcpListener, TcpStream};
 
 mod common;
@@ -29,6 +38,17 @@ use common::{decode_label, read_any_message, wait_until, write_any_message, REGT
 
 const SRI_TEST_PUB: &str = "9auqWEzQDVyd2oe1JVGFLMLHZtCo2FFqZwtKA5gd9xbuEu7PH72";
 const SRI_TEST_PRV: &str = "mkDLTBBRxdBv998612qipDYoTK3YUrqLe8uWw7gu3iXbSrn2n";
+
+/// The worker each accepted share was credited to.
+#[derive(Default)]
+struct CreditedWorkers(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl bp_share_hook::SharedAcceptedShareSink for CreditedWorkers {
+    async fn record_accepted(&self, share: bp_share_hook::SharedAcceptedShare<'_>) {
+        self.0.lock().unwrap().push(share.worker.to_string());
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::print_stderr)]
@@ -61,6 +81,9 @@ async fn sv2_extended_channel_end_to_end_against_regtest() {
     let noise_config =
         NoiseConfig::new(SRI_TEST_PUB.parse().unwrap(), SRI_TEST_PRV.parse().unwrap());
     let bridge = Arc::new(RwLock::new(JdpDeclaredJobRegistry::new()));
+    let credited = Arc::new(CreditedWorkers::default());
+    let mut hooks = MiningServerHooks::no_op();
+    hooks.accepted_sink = credited.clone();
     let server = StratumV2MiningServer::spawn(
         server_config,
         noise_config.clone(),
@@ -68,7 +91,7 @@ async fn sv2_extended_channel_end_to_end_against_regtest() {
         bp_template_distribution::TemplateSnapshot::default(),
         // No alt streams — this test exercises the default-stream path only.
         Vec::new(),
-        MiningServerHooks::no_op(),
+        hooks,
         bridge,
         common::sv2_extranonce(),
         std::sync::Arc::new(bp_mining_job::MiningJobCache::new()),
@@ -307,6 +330,82 @@ async fn sv2_extended_channel_end_to_end_against_regtest() {
         got_reject,
         "oversize min_extranonce_size must be rejected with OpenMiningChannelError"
     );
+
+    // ── ext 0x0002: a share naming its worker is credited to that worker ──
+    write_any_message(
+        &mut writer,
+        AnyMessageOwned::Extensions(ExtensionsOwned::ExtensionsNegotiation(
+            ExtensionsNegotiationOwned::RequestExtensions(RequestExtensionsOwned {
+                request_id: 1,
+                requested_extensions: vec![SV2_EXTENSION_TYPE_WORKER_ID].try_into().unwrap(),
+            }),
+        )),
+    )
+    .await;
+    let open = AnyMessageOwned::Mining(MiningOwned::OpenExtendedMiningChannel(
+        OpenExtendedMiningChannelOwned {
+            request_id: 9,
+            user_identity: format!("{REGTEST_ADDR}.proxy").try_into().unwrap(),
+            // Next to nothing, so that a share is found at once.
+            nominal_hash_rate: 1.0e-3,
+            max_target: [0xFFu8; 32].into(),
+            min_extranonce_size: 8,
+        },
+    ));
+    write_any_message(&mut writer, open).await;
+    let (mut channel, mut job, mut prev_hash) = (None, None, None);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while channel.is_none() || job.is_none() || prev_hash.is_none() {
+            match read_any_message(&mut reader).await {
+                AnyMessageOwned::Mining(MiningOwned::OpenExtendedMiningChannelSuccess(s)) => {
+                    channel = Some(s.channel_id);
+                }
+                AnyMessageOwned::Mining(MiningOwned::NewExtendedMiningJob(j))
+                    if Some(j.channel_id) == channel =>
+                {
+                    job = Some(j);
+                }
+                AnyMessageOwned::Mining(MiningOwned::SetNewPrevHash(p))
+                    if Some(p.channel_id) == channel =>
+                {
+                    prev_hash = Some(p);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("a channel with a job on the tip");
+    let (channel_id, job, prev_hash) = (channel.unwrap(), job.unwrap(), prev_hash.unwrap());
+    for nonce in 0..64u32 {
+        let mut payload = to_bytes(SubmitSharesExtendedOwned {
+            channel_id,
+            sequence_number: nonce,
+            job_id: job.job_id,
+            nonce,
+            ntime: prev_hash.ntime_start,
+            version: job.version,
+            extranonce: vec![0u8; 8].try_into().unwrap(),
+        })
+        .expect("encode the share");
+        let tlv = Tlv::new(SV2_EXTENSION_TYPE_WORKER_ID, 0x01, b"rig42".to_vec()).unwrap();
+        payload.extend_from_slice(&tlv.encode().unwrap());
+        // The channel_msg bit, the message type and the U24 length.
+        let mut frame = vec![0x00, 0x80, MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED];
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
+        frame.extend_from_slice(&payload);
+        writer
+            .write_frame(SerializedFrame::from_bytes(frame.into()).expect("a frame"))
+            .await
+            .expect("write the share");
+    }
+    wait_until(Duration::from_secs(5), || {
+        !credited.0.lock().unwrap().is_empty()
+    })
+    .await;
+    let workers = credited.0.lock().unwrap().clone();
+    assert!(!workers.is_empty(), "no share was accepted");
+    assert!(workers.iter().all(|w| w == "rig42"), "{workers:?}");
 
     // ── Clean teardown ────────────────────────────────────────────────
     drop(writer);

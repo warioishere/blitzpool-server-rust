@@ -24,9 +24,9 @@ use crate::tokens::Token;
 
 // ── Errors ──────────────────────────────────────────────────────────
 
-/// Codec-layer failures. Production wiring logs + drops the frame;
-/// the per-connection task continues. None of these are connection-fatal
-/// in the spec sense.
+/// Codec-layer failures. A message for the other sub-protocol is passed over;
+/// a failed conversion closes the connection, as a frame that did not parse
+/// does (`may_be_ignored`).
 #[derive(Debug, thiserror::Error)]
 pub enum CodecError {
     /// Inbound message arrived on the wrong sub-protocol port, e.g. a JDP
@@ -61,6 +61,24 @@ pub enum WriteError {
 }
 
 // ── Inbound frames ──────────────────────────────────────────────────
+
+/// Whether a frame that did not parse is one a peer may send and this side
+/// passes over: an extension or message type it does not know (SV2 Protocol
+/// Overview/Protocol Extensions). Any other failure is a broken frame. It gets
+/// no answer the peer could wait for, so the connection has to close.
+pub(crate) fn may_be_ignored(err: &ParserError) -> bool {
+    match err {
+        ParserError::UnexpectedMessage(_)
+        | ParserError::UnknownExtension(_)
+        | ParserError::UnexpectedPoolMessage => true,
+        ParserError::BadPayloadSize(_)
+        | ParserError::BinaryError(_)
+        | ParserError::TlvError(_)
+        | ParserError::ExtensionError(_)
+        | ParserError::PayloadLengthMismatch { .. }
+        | ParserError::ChannelBitMismatch { .. } => false,
+    }
+}
 
 /// SV2 Common/SetupConnection opens a connection, once. The reason to close
 /// when a frame breaks that: anything before the setup succeeded, or a second

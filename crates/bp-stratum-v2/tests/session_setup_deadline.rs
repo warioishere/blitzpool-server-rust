@@ -140,15 +140,7 @@ async fn a_miner_with_a_non_ascii_vendor_is_served_under_its_name() {
         payload.push(field.len() as u8);
         payload.extend_from_slice(field.as_bytes());
     }
-    let mut frame = vec![0, 0, 0];
-    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
-    frame.extend_from_slice(&payload);
-    writer
-        .write_frame(
-            stratum_core::codec_sv2::SerializedFrame::from_bytes(frame.into()).expect("a frame"),
-        )
-        .await
-        .expect("write the setup");
+    write_raw(&mut writer, 0, 0, &payload).await;
     assert!(matches!(
         read_any_message(&mut reader).await,
         AnyMessageOwned::Common(CommonMessagesOwned::SetupConnectionSuccess(_))
@@ -170,6 +162,72 @@ async fn a_miner_with_a_non_ascii_vendor_is_served_under_its_name() {
     .await;
     assert_eq!(*user_agents.0.lock().unwrap(), vec!["NerdOCTAXE-γ/sv2"]);
     server.shutdown().await;
+}
+
+/// A frame of a kind this side does not know is passed over; a broken one of a
+/// kind it knows closes the connection, so that a miner whose request cannot be
+/// answered does not wait for the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_frame_closes_the_connection_and_an_unknown_one_does_not() {
+    let (_updates_tx, updates_rx) = broadcast::channel::<TemplateUpdate>(8);
+    let server = StratumV2MiningServer::spawn(
+        ServerConfig::defaults_for(Network::Regtest),
+        NoiseConfig::new(SRI_TEST_PUB.parse().unwrap(), SRI_TEST_PRV.parse().unwrap()),
+        updates_rx,
+        bp_template_distribution::TemplateSnapshot::default(),
+        Vec::new(),
+        MiningServerHooks::no_op(),
+        Arc::new(RwLock::new(JdpDeclaredJobRegistry::new())),
+        sv2_extranonce(),
+        Arc::new(bp_mining_job::MiningJobCache::new()),
+    );
+    let (mut reader, mut writer, port) = connect(&server).await;
+    setup_connection(&mut reader, &mut writer, port).await;
+
+    let open_channel = |user_identity: &str| {
+        let mut payload = 1u32.to_le_bytes().to_vec();
+        payload.push(user_identity.len() as u8);
+        payload.extend_from_slice(user_identity.as_bytes());
+        payload.extend_from_slice(&5.0e12f32.to_le_bytes());
+        payload.extend_from_slice(&[0xFF; 32]);
+        payload.extend_from_slice(&8u16.to_le_bytes());
+        payload
+    };
+    let open_type = stratum_core::mining_sv2::MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL;
+    write_raw(&mut writer, 0x0ABC, 0x01, b"unknown extension").await;
+    write_raw(&mut writer, 0, 0xEE, b"unknown message type").await;
+    let good = open_channel(&format!("{REGTEST_ADDR}.rig"));
+    write_raw(&mut writer, 0, open_type, &good).await;
+    assert!(
+        matches!(
+            read_any_message(&mut reader).await,
+            AnyMessageOwned::Mining(MiningOwned::OpenExtendedMiningChannelSuccess(_))
+        ),
+        "control: the connection is open and the frame built here is a good one"
+    );
+
+    let bad = open_channel(&format!("{REGTEST_ADDR}.räg"));
+    write_raw(&mut writer, 0, open_type, &bad).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while reader.read_frame().await.is_ok() {}
+    })
+    .await;
+    assert!(closed.is_ok(), "the miner would wait for an answer");
+    server.shutdown().await;
+}
+
+/// A frame by hand, for what the typed messages refuse to carry.
+async fn write_raw(writer: &mut NoiseTcpWriteHalf, extension: u16, kind: u8, payload: &[u8]) {
+    let mut frame = extension.to_le_bytes().to_vec();
+    frame.push(kind);
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
+    frame.extend_from_slice(payload);
+    writer
+        .write_frame(
+            stratum_core::codec_sv2::SerializedFrame::from_bytes(frame.into()).expect("a frame"),
+        )
+        .await
+        .expect("write the frame");
 }
 
 /// TCP plus Noise to a fresh port of `server`; nothing else is sent.

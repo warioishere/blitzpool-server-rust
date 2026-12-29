@@ -216,21 +216,21 @@ pub fn encode_distribution_id_tlv(distribution_id: u64) -> Vec<u8> {
 
 /// The worker a share's Worker-ID TLV names, or `None` to keep the channel's.
 /// The address prefix is ignored: the share stays booked to the channel's
-/// address, the TLV only renames the worker. `Err` on a `user_identity` the
-/// extension does not allow (over 32 bytes, not printable ASCII): the message
-/// is malformed.
-pub fn share_worker_name(
-    tlvs: Option<&[stratum_core::parsers_sv2::Tlv]>,
-) -> Result<Option<String>, stratum_core::parsers_sv2::ParserError> {
-    let Some(identity) = stratum_apps::utils::user_identity::user_identity_from_tlvs(tlvs)? else {
-        return Ok(None);
-    };
+/// address, the TLV only renames the worker. A `user_identity` the library
+/// does not take (over 32 bytes, not printable ASCII) keeps the channel's
+/// worker too: closing the connection would cut off every miner behind a
+/// translator over the name of one.
+pub fn share_worker_name(tlvs: Option<&[stratum_core::parsers_sv2::Tlv]>) -> Option<String> {
+    let identity = stratum_apps::utils::user_identity::user_identity_from_tlvs(tlvs)
+        .inspect_err(|err| tracing::debug!("sv2: unusable user_identity TLV ignored: {err:?}"))
+        .ok()
+        .flatten()?;
     let worker = match bp_common::split_user_identity(identity.as_str()) {
         (bare, None) => bare,
         (_prefix, Some(worker)) => worker,
     };
     let worker = bp_common::clean_worker_name(worker);
-    Ok((!worker.is_empty()).then_some(worker))
+    (!worker.is_empty()).then_some(worker)
 }
 
 #[cfg(test)]
@@ -344,7 +344,7 @@ mod tests {
     }
 
     fn worker_name(user_identity: &str) -> Option<String> {
-        share_worker_name(Some(&[worker_tlv(user_identity.as_bytes())])).expect("valid TLV")
+        share_worker_name(Some(&[worker_tlv(user_identity.as_bytes())]))
     }
 
     /// The TLV header is LE; see the module doc for the spec's BE example.
@@ -353,23 +353,20 @@ mod tests {
         let wire = hex::decode("0200010a00576f726b65725f303031").unwrap();
         let parsed = Tlv::decode(&wire).expect("reference decode");
         assert_eq!(
-            share_worker_name(Some(&[parsed])).unwrap().as_deref(),
+            share_worker_name(Some(&[parsed])).as_deref(),
             Some("Worker_001")
         );
     }
 
     #[test]
-    fn a_malformed_worker_id_tlv_is_an_error() {
+    fn an_unusable_worker_id_tlv_keeps_the_channels_worker() {
         for bad in [
             "A".repeat(33).as_bytes(),
             "rig.€42".as_bytes(),
             b"rig\n1",
             &[0xFF, 0xFE],
         ] {
-            assert!(
-                share_worker_name(Some(&[worker_tlv(bad)])).is_err(),
-                "{bad:?}"
-            );
+            assert_eq!(share_worker_name(Some(&[worker_tlv(bad)])), None, "{bad:?}");
         }
         let longest = "A".repeat(32);
         assert_eq!(worker_name(&longest), Some(longest));
@@ -378,15 +375,15 @@ mod tests {
     #[test]
     fn no_worker_id_tlv_keeps_the_channels_worker() {
         let unknown = Tlv::new(0x0099, 0x01, vec![0x42]).unwrap();
-        assert_eq!(share_worker_name(None).unwrap(), None);
-        assert_eq!(share_worker_name(Some(&[unknown])).unwrap(), None);
+        assert_eq!(share_worker_name(None), None);
+        assert_eq!(share_worker_name(Some(&[unknown])), None);
     }
 
     #[test]
     fn a_worker_id_tlv_is_found_among_others() {
         let unknown = Tlv::new(0x0099, 0x01, vec![0; 4]).unwrap();
         assert_eq!(
-            share_worker_name(Some(&[unknown, worker_tlv(b"rig42")])).unwrap(),
+            share_worker_name(Some(&[unknown, worker_tlv(b"rig42")])),
             Some("rig42".to_string())
         );
     }

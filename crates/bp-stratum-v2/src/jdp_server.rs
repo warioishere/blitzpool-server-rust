@@ -550,9 +550,13 @@ async fn run_jdp_connection(
                     &tlv_extensions,
                 ) {
                     Ok(parsed) => parsed,
-                    Err(err) => {
-                        warn!("jdp {session_id_hex} parse: {err:?}");
+                    Err(err) if crate::codec_common::may_be_ignored(&err) => {
+                        debug!("jdp {session_id_hex} parse: {err:?}, ignoring");
                         continue;
+                    }
+                    Err(err) => {
+                        warn!("jdp {session_id_hex} parse: {err:?}; closing");
+                        break;
                     }
                 };
                 let mut inbound = match decode_jdp_inbound(any_message) {
@@ -561,9 +565,13 @@ async fn run_jdp_connection(
                         debug!("jdp {session_id_hex} non-JDP frame, ignoring");
                         continue;
                     }
-                    Err(err) => {
-                        warn!("jdp {session_id_hex} decode: {err}");
+                    Err(err @ crate::codec_common::CodecError::NotForThisSubProtocol(_)) => {
+                        debug!("jdp {session_id_hex} decode: {err}, ignoring");
                         continue;
+                    }
+                    Err(err) => {
+                        warn!("jdp {session_id_hex} decode: {err}; closing");
+                        break;
                     }
                 };
                 payout_session::PayoutSession::attach_distribution_id(

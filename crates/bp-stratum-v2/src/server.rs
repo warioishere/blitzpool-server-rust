@@ -368,9 +368,13 @@ async fn run_mining_connection(
                     &tlv_extensions,
                 ) {
                     Ok(parsed) => parsed,
-                    Err(err) => {
-                        warn!("sv2 connection {session_id_hex} parse: {err:?}");
+                    Err(err) if crate::codec_common::may_be_ignored(&err) => {
+                        debug!("sv2 connection {session_id_hex} parse: {err:?}, ignoring");
                         continue;
+                    }
+                    Err(err) => {
+                        warn!("sv2 connection {session_id_hex} parse: {err:?}; closing");
+                        break;
                     }
                 };
                 if server_config.debug_messages {
@@ -386,9 +390,13 @@ async fn run_mining_connection(
                         debug!("sv2 connection {session_id_hex} non-mining frame, ignoring");
                         continue;
                     }
-                    Err(err) => {
-                        warn!("sv2 connection {session_id_hex} decode: {err}");
+                    Err(err @ crate::codec_common::CodecError::NotForThisSubProtocol(_)) => {
+                        debug!("sv2 connection {session_id_hex} decode: {err}, ignoring");
                         continue;
+                    }
+                    Err(err) => {
+                        warn!("sv2 connection {session_id_hex} decode: {err}; closing");
+                        break;
                     }
                 };
                 if let (InboundMiningFrame::SetupConnection(setup), Some(vendor)) =
@@ -397,20 +405,10 @@ async fn run_mining_connection(
                     setup.vendor = vendor;
                 }
                 // ext 0x0002 Worker-ID. Its TLVs are here only when the
-                // extension is negotiated, as `tlv_extensions` filters them. A
-                // malformed `user_identity` is a protocol error.
+                // extension is negotiated, as `tlv_extensions` filters them.
                 if let InboundMiningFrame::SubmitSharesExtended(ref mut submit) = inbound {
                     submit.tlv_worker_name =
-                        match crate::extensions::share_worker_name(tlvs.as_deref()) {
-                            Ok(name) => name,
-                            Err(err) => {
-                                warn!(
-                                    session_id_hex = %session_id_hex,
-                                    "sv2: invalid user_identity TLV: {err:?}; closing"
-                                );
-                                break;
-                            }
-                        };
+                        crate::extensions::share_worker_name(tlvs.as_deref());
                 }
                 // ext 0x0003/distribution_id TLV Field.
                 if let InboundMiningFrame::SetCustomMiningJob(ref mut custom) = inbound {

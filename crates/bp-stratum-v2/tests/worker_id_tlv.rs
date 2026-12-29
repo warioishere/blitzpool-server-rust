@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A share whose ext 0x0002 `user_identity` TLV is malformed closes the
-//! connection; without the extension negotiated the TLV is not looked at.
+//! A share whose ext 0x0002 `user_identity` TLV cannot be used is answered like
+//! any other: a translator carries many miners over one connection, and one
+//! worker's name must not cut them off.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -161,15 +162,13 @@ async fn is_answered(negotiate: bool, user_identity: &[u8]) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_malformed_user_identity_tlv_closes_the_connection() {
-    assert!(
-        is_answered(true, b"addr.rig1").await,
-        "control: a valid TLV"
-    );
-    assert!(!is_answered(true, "rig.€42".as_bytes()).await);
-    assert!(!is_answered(true, &[b'a'; 33]).await);
-    assert!(
-        is_answered(false, "rig.€42".as_bytes()).await,
-        "not negotiated: the TLV is ignored"
-    );
+async fn an_unusable_user_identity_tlv_keeps_the_connection() {
+    for user_identity in [b"addr.rig1".as_slice(), "rig.räg".as_bytes(), &[b'a'; 33]] {
+        for negotiated in [true, false] {
+            assert!(
+                is_answered(negotiated, user_identity).await,
+                "{user_identity:?}, negotiated: {negotiated}"
+            );
+        }
+    }
 }
