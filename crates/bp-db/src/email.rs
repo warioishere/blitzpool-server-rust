@@ -76,19 +76,92 @@ pub async fn find_email_verification(
     .map_err(DbError::from)
 }
 
-// ── Writes for the AddressEmailService ──────────────────────────────
-
-/// INSERT or UPDATE the `pplns_address_email` binding for an address.
-/// Used by `verify(token)` once the user clicks the email link — the
-/// verified-at timestamp is required (set to now-ms) to record that
-/// this is a confirmed binding.
-pub async fn upsert_address_email_verified(
+/// The verification sent last for `address`, if it is still open.
+pub async fn find_open_email_verification(
     pool: &PgPool,
     address: &AddressId,
-    email: &str,
-    verified_at_ms: i64,
-) -> Result<AddressEmailRow, DbError> {
+) -> Result<Option<EmailVerificationRow>, DbError> {
     sqlx::query_as!(
+        EmailVerificationRow,
+        r#"SELECT
+            token AS "token!",
+            address AS "address!: AddressId",
+            email AS "email!",
+            "createdAt" AS "authorized_at!",
+            "expiresAt" AS "expires_at!"
+           FROM pplns_email_verification WHERE address = $1
+           ORDER BY "expiresAt" DESC LIMIT 1"#,
+        address.as_str()
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(DbError::from)
+}
+
+// ── Writes ──────────────────────────────────────────────────────────
+
+/// Serialize the email writes of one address until the transaction ends: the
+/// address may have no row yet that could be locked.
+async fn lock_address(conn: &mut sqlx::PgConnection, address: &AddressId) -> Result<(), DbError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('address_email'), hashtext($1))")
+        .bind(address.as_str())
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(DbError::from)
+}
+
+/// Store a verification token as the only one of its address.
+/// `authorized_at_ms` is when the address token behind the request was issued.
+pub async fn replace_email_verification(
+    pool: &PgPool,
+    token: &str,
+    address: &AddressId,
+    email: &str,
+    authorized_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<(), DbError> {
+    let mut tx = pool.begin().await?;
+    lock_address(&mut tx, address).await?;
+    delete_verifications_for_address(&mut tx, address).await?;
+    sqlx::query!(
+        r#"INSERT INTO pplns_email_verification
+             (token, address, email, "createdAt", "expiresAt")
+           VALUES ($1, $2, $3, $4, $5)"#,
+        token,
+        address.as_str(),
+        email,
+        authorized_at_ms,
+        expires_at_ms,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Redeem `verification`: bind its email to its address and drop the address's
+/// tokens. `None`, and nothing bound, when the token is gone by then, because
+/// it was used or a newer request replaced it.
+pub async fn redeem_email_verification(
+    pool: &PgPool,
+    verification: &EmailVerificationRow,
+    verified_at_ms: i64,
+) -> Result<Option<AddressEmailRow>, DbError> {
+    let address = &verification.address;
+    let mut tx = pool.begin().await?;
+    lock_address(&mut tx, address).await?;
+    let redeemed = sqlx::query!(
+        r#"DELETE FROM pplns_email_verification WHERE token = $1"#,
+        verification.token,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if redeemed == 0 {
+        return Ok(None);
+    }
+    let bound = sqlx::query_as!(
         AddressEmailRow,
         r#"INSERT INTO pplns_address_email
              (address, email, "verifiedAt", "createdAt", "updatedAt")
@@ -104,67 +177,31 @@ pub async fn upsert_address_email_verified(
             "createdAt" AS "created_at!",
             "updatedAt" AS "updated_at!""#,
         address.as_str(),
-        email,
+        verification.email,
         verified_at_ms,
     )
-    .fetch_one(pool)
-    .await
-    .map_err(DbError::from)
+    .fetch_one(&mut *tx)
+    .await?;
+    delete_verifications_for_address(&mut tx, address).await?;
+    tx.commit().await?;
+    Ok(Some(bound))
 }
 
-/// INSERT a fresh verification token. The token PK + UNIQUE protects
-/// against the rare collision; the upstream service deletes prior
-/// pending tokens for the same address before calling this.
-pub async fn insert_email_verification(
-    pool: &PgPool,
-    token: &str,
+async fn delete_verifications_for_address(
+    conn: &mut sqlx::PgConnection,
     address: &AddressId,
-    email: &str,
-    authorized_at_ms: i64,
-    expires_at_ms: i64,
-) -> Result<EmailVerificationRow, DbError> {
-    sqlx::query_as!(
-        EmailVerificationRow,
-        r#"INSERT INTO pplns_email_verification
-             (token, address, email, "createdAt", "expiresAt")
-           VALUES ($1, $2, $3, $4, $5)
-           RETURNING
-            token AS "token!",
-            address AS "address!: AddressId",
-            email AS "email!",
-            "createdAt" AS "authorized_at!",
-            "expiresAt" AS "expires_at!""#,
-        token,
-        address.as_str(),
-        email,
-        authorized_at_ms,
-        expires_at_ms,
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(DbError::from)
-}
-
-/// DELETE every pending verification token for one address. Called
-/// by `register(address, email)` before issuing a fresh token — only
-/// the most recent token should ever be usable.
-pub async fn delete_email_verifications_for_address(
-    pool: &PgPool,
-    address: &AddressId,
-) -> Result<u64, DbError> {
-    let result = sqlx::query!(
+) -> Result<(), DbError> {
+    sqlx::query!(
         r#"DELETE FROM pplns_email_verification WHERE address = $1"#,
         address.as_str(),
     )
-    .execute(pool)
+    .execute(conn)
     .await
-    .map_err(DbError::from)?;
-    Ok(result.rows_affected())
+    .map(|_| ())
+    .map_err(DbError::from)
 }
 
-/// DELETE one verification token by its PK. Called by `verify(token)`
-/// after the binding upsert succeeds — consumes the token so reuse
-/// returns `not-found`.
+/// Drop one verification token that may not be redeemed any more.
 pub async fn delete_email_verification_by_token(
     pool: &PgPool,
     token: &str,

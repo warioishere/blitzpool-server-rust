@@ -300,6 +300,49 @@ async fn approve_request_adds_member_and_sends_email() {
     bp_test_support::delete_email_binding(&pool, &requester).await;
 }
 
+/// The decision goes to the mailbox bound when it is made: not to one replaced
+/// since the request, and to none for an address that proved itself by
+/// signature alone.
+#[tokio::test]
+async fn a_decision_is_mailed_to_the_email_bound_now() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let (group_svc, svc, email) = build_services(pool.clone(), JoinRequestLimits::default()).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let (group_id, admin) = create_public_group(&group_svc, &pool, &suffix).await;
+    let rebound = format!("bc1qreb{suffix}");
+    let signed = format!("bc1qsig{suffix}");
+    bp_test_support::seed_verified_email(&pool, &rebound, "old@example.com").await;
+    bp_test_support::seed_signature_ownership(&pool, &signed).await;
+    let mut requests = Vec::new();
+    for address in [&rebound, &signed] {
+        let row = svc
+            .create_join_request(group_id, address, None)
+            .await
+            .expect("request");
+        requests.push(row.id);
+    }
+
+    bp_test_support::seed_verified_email(&pool, &rebound, "new@example.com").await;
+    svc.approve_request(group_id, requests[0], Some(&admin))
+        .await
+        .expect("approve");
+    svc.reject_request(group_id, requests[1], Some(&admin))
+        .await
+        .expect("reject");
+
+    let to: Vec<String> = email
+        .decisions_snapshot()
+        .into_iter()
+        .map(|d| d.to_email)
+        .collect();
+    assert_eq!(to, ["new@example.com"]);
+
+    bp_test_support::delete_email_binding(&pool, &rebound).await;
+    cleanup_group(&pool, group_id).await;
+}
+
 #[tokio::test]
 async fn reject_request_marks_row_and_sends_email() {
     let pool = match bp_test_support::connect_pg_or_skip().await {

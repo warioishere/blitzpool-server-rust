@@ -2,8 +2,8 @@
 
 //! User-initiated request to join a *public* group; the admin approves or
 //! rejects. Like invitations, the address must be verified by email or a
-//! signature proof. The verified email is snapshotted on the row so the
-//! decision mail reaches the right inbox even after a rebind.
+//! signature proof. The decision is mailed to the email bound to the address
+//! when it is made; the row keeps the one the request was made with.
 
 use std::sync::Arc;
 
@@ -18,7 +18,8 @@ use crate::error::JoinRequestServiceError;
 use crate::hooks::{JoinRequestCreated, JoinRequestNotifier};
 use crate::service::GroupService;
 use crate::util::normalize_address;
-use bp_common::now_ms;
+use bp_common::{now_ms, AddressId};
+use tracing::warn;
 
 /// Multi-layer caps for join requests.
 #[derive(Debug, Clone, Copy)]
@@ -151,17 +152,7 @@ impl JoinRequestService {
             .filter(|m| !m.is_empty())
             .map(|m| {
                 let cap = bp_group_mgmt::constants::MAX_JOIN_REQUEST_MESSAGE_LEN;
-                if m.len() > cap {
-                    // Back off to a UTF-8 char boundary so a multibyte char
-                    // straddling the cap can't panic the slice.
-                    let mut end = cap;
-                    while !m.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    m[..end].to_string()
-                } else {
-                    m.to_string()
-                }
+                m[..m.floor_char_boundary(cap)].to_string()
             });
 
         let now = now_ms();
@@ -266,19 +257,13 @@ impl JoinRequestService {
         )
         .await?;
 
-        if let Some(base) = self.config.pool_base_url.as_deref() {
-            let url =
-                bp_common::pool_ui_link(base, &format!("app/{}/payout-group", address.as_str()));
-            self.email
-                .send_join_decision(JoinDecisionEmailContext {
-                    to_email: request.email,
-                    address: address.as_str().to_string(),
-                    group_name: group.name,
-                    outcome: JoinDecisionOutcome::Approved(group.payout_mode),
-                    group_url: url,
-                })
-                .await;
-        }
+        self.mail_decision(
+            &address,
+            group.name,
+            JoinDecisionOutcome::Approved(group.payout_mode),
+            &format!("app/{}/payout-group", address.as_str()),
+        )
+        .await;
         Ok(())
     }
 
@@ -309,19 +294,48 @@ impl JoinRequestService {
         )
         .await?;
 
-        if let Some(base) = self.config.pool_base_url.as_deref() {
-            let url = bp_common::pool_ui_link(base, "groups/public");
-            self.email
-                .send_join_decision(JoinDecisionEmailContext {
-                    to_email: request.email,
-                    address: request.address.as_str().to_string(),
-                    group_name: group.name,
-                    outcome: JoinDecisionOutcome::Rejected,
-                    group_url: url,
-                })
-                .await;
-        }
+        self.mail_decision(
+            &request.address,
+            group.name,
+            JoinDecisionOutcome::Rejected,
+            "groups/public",
+        )
+        .await;
         Ok(())
+    }
+
+    /// Mail the decision to the email bound to `address` now, which need not
+    /// be the one the request was made with. Best-effort: the decision stands
+    /// without the mail, and an address without an email gets none.
+    async fn mail_decision(
+        &self,
+        address: &AddressId,
+        group_name: String,
+        outcome: JoinDecisionOutcome,
+        ui_path: &str,
+    ) {
+        let Some(base) = self.config.pool_base_url.as_deref() else {
+            return;
+        };
+        let to_email = match bp_db::find_address_email(&self.pool, address).await {
+            Ok(binding) => binding.filter(|b| b.verified_at.is_some()).map(|b| b.email),
+            Err(err) => {
+                warn!(%err, "join decision not mailed: the bound email is unreadable");
+                None
+            }
+        };
+        let Some(to_email) = to_email else {
+            return;
+        };
+        self.email
+            .send_join_decision(JoinDecisionEmailContext {
+                to_email,
+                address: address.as_str().to_string(),
+                group_name,
+                outcome,
+                group_url: bp_common::pool_ui_link(base, ui_path),
+            })
+            .await;
     }
 
     /// Public banner data — one address's pending requests, across

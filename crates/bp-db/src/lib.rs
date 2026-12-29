@@ -84,10 +84,9 @@ pub use custom_extranonce::{
     ExtranonceTokenRow,
 };
 pub use email::{
-    delete_email_verification_by_token, delete_email_verifications_for_address,
-    delete_expired_email_verifications, find_address_email, find_email_verification,
-    insert_email_verification, upsert_address_email_verified, AddressEmailRow,
-    EmailVerificationRow,
+    delete_email_verification_by_token, delete_expired_email_verifications, find_address_email,
+    find_email_verification, find_open_email_verification, redeem_email_verification,
+    replace_email_verification, AddressEmailRow, EmailVerificationRow,
 };
 pub use group::{
     bulk_insert_pplns_group_block_history, count_pplns_group_join_requests_pending_for_address,

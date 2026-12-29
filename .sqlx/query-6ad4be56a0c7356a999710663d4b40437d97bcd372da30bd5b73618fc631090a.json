@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO pplns_email_verification\n             (token, address, email, \"createdAt\", \"expiresAt\")\n           VALUES ($1, $2, $3, $4, $5)\n           RETURNING\n            token AS \"token!\",\n            address AS \"address!: AddressId\",\n            email AS \"email!\",\n            \"createdAt\" AS \"authorized_at!\",\n            \"expiresAt\" AS \"expires_at!\"",
+  "query": "SELECT\n            token AS \"token!\",\n            address AS \"address!: AddressId\",\n            email AS \"email!\",\n            \"createdAt\" AS \"authorized_at!\",\n            \"expiresAt\" AS \"expires_at!\"\n           FROM pplns_email_verification WHERE address = $1\n           ORDER BY \"expiresAt\" DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -61,11 +61,7 @@
     ],
     "parameters": {
       "Left": [
-        "Varchar",
-        "Varchar",
-        "Varchar",
-        "Int8",
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
@@ -76,5 +72,5 @@
       false
     ]
   },
-  "hash": "1c9c3d2385dd0cc375c03a6a48372bef99c59495d9ecb5a304083c61f07fc95c"
+  "hash": "6ad4be56a0c7356a999710663d4b40437d97bcd372da30bd5b73618fc631090a"
 }

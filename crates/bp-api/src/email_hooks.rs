@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Outbound email hooks of the `/api/email/*` and `/api/address/*`
-//! controllers. Best-effort:
-//! implementations log and swallow errors, so a transient SMTP outage does
-//! not fail the register/verify path.
+//! controllers. Implementations log a failed send; only the one of a
+//! verification link is reported back.
 
 use async_trait::async_trait;
 
-/// Email-send hooks. Every method is best-effort.
+/// Email-send hooks.
 #[async_trait]
 pub trait EmailVerificationHooks: Send + Sync {
     /// Sent after `POST /api/email/register` succeeds — contains the
     /// verification link (`POOL_BASE_URL/email/verify/<token>`)
-    /// the user clicks to confirm the binding.
-    async fn send_verification(&self, ctx: VerificationContext);
+    /// the user clicks to confirm the binding. `false` when it was not sent:
+    /// the caller then has to say so, since nothing else reaches the user.
+    async fn send_verification(&self, ctx: VerificationContext) -> bool;
 
     /// Sent when someone registers a different email for an address that
     /// already has a verified binding.
@@ -59,7 +59,9 @@ pub struct NoopVerificationHooks;
 
 #[async_trait]
 impl EmailVerificationHooks for NoopVerificationHooks {
-    async fn send_verification(&self, _ctx: VerificationContext) {}
+    async fn send_verification(&self, _ctx: VerificationContext) -> bool {
+        true
+    }
     async fn send_binding_change_attempt(&self, _ctx: BindingChangeContext) {}
     async fn send_address_access(&self, _ctx: AddressAccessContext) {}
 }

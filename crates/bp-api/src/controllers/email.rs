@@ -5,6 +5,10 @@
 //! The verified-email binding is the trust anchor for the whole
 //! invitation flow; the UI depends on the exact JSON shapes here.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -14,6 +18,7 @@ use axum::{
 };
 use base64::Engine;
 use bp_common::AddressId;
+use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 
 use crate::controllers::address_ownership::parse_supported_address;
@@ -23,7 +28,32 @@ use crate::middleware::address_auth::revoked_since;
 use crate::middleware::{rate_limit, require_address_token, AddressAuth};
 use crate::state::SharedState;
 
-const VERIFICATION_TTL_HOURS: i64 = 24;
+const VERIFICATION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Asking again for the same email within this time sends no second mail: the
+/// first one's link still works.
+const RESEND_AFTER_MS: i64 = 5 * 60 * 1000;
+
+/// Registrations per hour that may send mail for one address, and to one
+/// mailbox: the per-IP limit does not hold a caller that changes its IP.
+const MAIL_REQUESTS_PER_HOUR: u32 = 10;
+
+static MAIL_REQUESTS: LazyLock<Cache<String, Arc<AtomicU32>>> = LazyLock::new(|| {
+    Cache::builder()
+        .time_to_live(Duration::from_secs(60 * 60))
+        .max_capacity(100_000)
+        .build()
+});
+
+/// Counts one more request that sends mail for `key` (an address or a
+/// mailbox; the two never look alike) and answers whether it is within
+/// [`MAIL_REQUESTS_PER_HOUR`].
+fn may_send_mail(key: &str) -> bool {
+    MAIL_REQUESTS
+        .get_with(key.to_string(), Arc::default)
+        .fetch_add(1, Ordering::Relaxed)
+        < MAIL_REQUESTS_PER_HOUR
+}
 
 pub(crate) fn routes() -> Router<SharedState> {
     Router::new()
@@ -87,6 +117,29 @@ async fn register(
         ));
     };
 
+    let now = bp_common::now_ms();
+    if let Some(open) = bp_db::find_open_email_verification(&state.pool, &address).await? {
+        let just_sent = open.expires_at - VERIFICATION_TTL_MS + RESEND_AFTER_MS > now;
+        if open.email == email
+            && just_sent
+            && !revoked_since(&state, address.as_str(), open.authorized_at).await?
+        {
+            return Ok(Json(RegisterResponse {
+                ok: true,
+                verification_sent: true,
+            }));
+        }
+    }
+    // Without the token check the address is anyone's to name, and its limit
+    // would let anyone lock its holder out.
+    let proved = token_issued_at.is_some();
+    if (proved && !may_send_mail(address.as_str())) || !may_send_mail(&email) {
+        return Err(email_error(
+            "too-many-emails",
+            StatusCode::TOO_MANY_REQUESTS,
+        ));
+    }
+
     // The bound email receives the address's login links, so its holder hears
     // of every attempt to replace it. Without the token check anyone could
     // replace it, so there it stays.
@@ -111,14 +164,9 @@ async fn register(
         }
     }
 
-    // Drop any pending tokens for this address — only the most recent
-    // is valid.
-    bp_db::delete_email_verifications_for_address(&state.pool, &address).await?;
-
     let token = generate_token();
-    let now = bp_common::now_ms();
-    let expires_at = now + VERIFICATION_TTL_HOURS * 60 * 60 * 1000;
-    bp_db::insert_email_verification(
+    let expires_at = now + VERIFICATION_TTL_MS;
+    bp_db::replace_email_verification(
         &state.pool,
         &token,
         &address,
@@ -128,7 +176,7 @@ async fn register(
     )
     .await?;
     let verify_url = bp_common::pool_ui_link(base_url, &format!("email/verify/{token}"));
-    state
+    let sent = state
         .email_verification_hooks
         .send_verification(VerificationContext {
             to_email: email,
@@ -137,6 +185,11 @@ async fn register(
             expires_at_ms: expires_at,
         })
         .await;
+    if !sent {
+        // Without its link the row would only make the next try wait.
+        bp_db::delete_email_verification_by_token(&state.pool, &token).await?;
+        return Err(email_error("mail-not-sent", StatusCode::BAD_GATEWAY));
+    }
     Ok(Json(RegisterResponse {
         ok: true,
         verification_sent: true,
@@ -187,11 +240,9 @@ async fn verify(
             }
         }
     }
-    let saved =
-        bp_db::upsert_address_email_verified(&state.pool, &pending.address, &pending.email, now)
-            .await?;
-    // Consume + clear stale tokens for the same address.
-    bp_db::delete_email_verifications_for_address(&state.pool, &pending.address).await?;
+    let saved = bp_db::redeem_email_verification(&state.pool, &pending, now)
+        .await?
+        .ok_or_else(|| email_error("not-found", StatusCode::NOT_FOUND))?;
     Ok(Json(VerifyResponse {
         address: saved.address.as_str().to_string(),
         email: saved.email,
@@ -244,17 +295,24 @@ pub(crate) fn email_error(code: &'static str, status: StatusCode) -> ApiError {
     ApiError::GroupService { code, status }
 }
 
+/// The longest address a mailbox can have (RFC 5321, path without brackets).
+const MAX_EMAIL_LEN: usize = 254;
+
+/// One bare address: no display name, quotes or list, which a mail library
+/// would read as more than the mailbox. The domain takes host-name characters
+/// only, because the notice to the bound mailbox shows part of it.
 fn is_email_shape(s: &str) -> bool {
-    // Sanity check: one @, dot in the domain. MX
-    // validation happens at SMTP-send time.
     let Some((local, domain)) = s.split_once('@') else {
         return false;
     };
-    !local.is_empty()
-        && !local.contains(char::is_whitespace)
+    s.len() <= MAX_EMAIL_LEN
+        && !local.is_empty()
+        && !local
+            .contains(|c: char| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"".contains(c))
         && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.contains(char::is_whitespace)
+        && domain.split('.').all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
 }
 
 fn mask_email(email: &str) -> String {
@@ -268,4 +326,38 @@ fn generate_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("OS CSPRNG");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_email_shape;
+
+    #[test]
+    fn only_a_bare_address_is_an_email() {
+        for good in [
+            "miner@example.com",
+            "first.last+pool@mail.example.co.uk",
+            "o'brien@example.com",
+            "grüezi@müller.ch",
+        ] {
+            assert!(is_email_shape(good), "{good}");
+        }
+        let long = format!("{}@example.com", "x".repeat(250));
+        for bad in [
+            "no-at.example.com",
+            "@example.com",
+            "a@localhost",
+            "a@b@example.com",
+            "a@.com",
+            "a@example..com",
+            "a b@example.com",
+            "x@a.//evil.tld/login",
+            "foo<victim@a.com>",
+            "foo<victim@a.com",
+            "a,b@example.com",
+            &long,
+        ] {
+            assert!(!is_email_shape(bad), "{bad}");
+        }
+    }
 }

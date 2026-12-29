@@ -33,12 +33,18 @@ struct CapturingHooks {
     access: Mutex<Vec<AddressAccessContext>>,
     verification: Mutex<Vec<VerificationContext>>,
     binding_change: Mutex<Vec<BindingChangeContext>>,
+    /// The mail server refuses verification mails.
+    mail_down: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
 impl EmailVerificationHooks for CapturingHooks {
-    async fn send_verification(&self, ctx: VerificationContext) {
+    async fn send_verification(&self, ctx: VerificationContext) -> bool {
+        if self.mail_down.load(Ordering::Relaxed) {
+            return false;
+        }
         self.verification.lock().unwrap().push(ctx);
+        true
     }
     async fn send_binding_change_attempt(&self, ctx: BindingChangeContext) {
         self.binding_change.lock().unwrap().push(ctx);
@@ -321,13 +327,22 @@ const NEW_EMAIL: &str = "new@example.com";
 
 /// Registers [`NEW_EMAIL`] for `address`, with its token from a minute ago.
 async fn register_new_email(app: &axum::Router, address: &str) -> (StatusCode, Value) {
+    register_email(app, address, NEW_EMAIL).await
+}
+
+/// Registers `email` for `address`, from a client IP no other call shares.
+async fn register_email(app: &axum::Router, address: &str, email: &str) -> (StatusCode, Value) {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
     let now = bp_common::now_ms();
     let token = secret().issue(address, now - 60_000, now + 60_000);
     let req = Request::post("/api/email/register")
-        .header("x-forwarded-for", format!("198.51.100.{}", address.len()))
+        .header(
+            "x-forwarded-for",
+            format!("198.51.100.{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        )
         .header("content-type", "application/json")
         .header(AUTHORIZATION, format!("Bearer {token}"));
-    let body = json!({ "address": address, "email": NEW_EMAIL });
+    let body = json!({ "address": address, "email": email });
     send(app, req, body.to_string()).await
 }
 
@@ -443,4 +458,103 @@ async fn with_the_check_off_a_verified_email_stays() {
     assert_eq!(bound_email(&pool, &address).await, OLD_EMAIL);
 
     bp_test_support::delete_email_binding(&pool, &address).await;
+}
+
+/// Asking twice for the same email sends one mail, and its link still binds.
+/// Other emails go out up to the hourly limit, which counts the address
+/// whatever IP asks.
+#[tokio::test]
+async fn an_address_cannot_send_mail_without_end() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = address(0x39, "p2wpkh");
+    bp_test_support::delete_email_binding(&pool, &address).await;
+    let hooks = Arc::new(CapturingHooks::default());
+    let app = app(pool.clone(), AddressAuth::Required(secret()), hooks.clone());
+    let sent = || hooks.verification.lock().unwrap().len();
+
+    // A mail that could not be sent is reported, and the next try sends it.
+    hooks.mail_down.store(true, Ordering::Relaxed);
+    let (status, body) = register_email(&app, &address, "same@example.com").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    hooks.mail_down.store(false, Ordering::Relaxed);
+
+    for _ in 0..3 {
+        let (status, body) = register_email(&app, &address, "same@example.com").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(sent(), 1);
+    let (status, body) = open_last_link(&app, &hooks).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(bound_email(&pool, &address).await, "same@example.com");
+
+    for n in 3..=10 {
+        let (status, body) = register_email(&app, &address, &format!("n{n}@example.com")).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {body}");
+    }
+    // The failed one counts too.
+    let (status, body) = register_email(&app, &address, "n11@example.com").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], "too-many-emails");
+    assert_eq!(sent(), 9);
+
+    bp_test_support::delete_email_binding(&pool, &address).await;
+}
+
+/// A link opened as a newer request replaces it binds nothing, and requests at
+/// the same moment leave one link between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_newest_verification_binds() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let address = bp_common::AddressId::new(address(0x3a, "p2wpkh")).unwrap();
+    bp_test_support::delete_email_binding(&pool, address.as_str()).await;
+    let now = bp_common::now_ms();
+    let request = |token: String, email: &'static str| {
+        let (pool, address) = (pool.clone(), address.clone());
+        async move {
+            bp_db::replace_email_verification(&pool, &token, &address, email, now, now + 60_000)
+                .await
+                .unwrap();
+        }
+    };
+    request("verify-race-first".into(), "foreign@example.com").await;
+    let opened = bp_db::find_email_verification(&pool, "verify-race-first")
+        .await
+        .unwrap()
+        .expect("the link is good when it is opened");
+    request("verify-race-second".into(), "own@example.com").await;
+    let bound = bp_db::redeem_email_verification(&pool, &opened, now)
+        .await
+        .unwrap();
+    assert!(bound.is_none(), "{bound:?}");
+    assert!(bp_db::find_address_email(&pool, &address)
+        .await
+        .unwrap()
+        .is_none());
+
+    let mut requests = tokio::task::JoinSet::new();
+    for n in 0..8 {
+        requests.spawn(request(format!("verify-race-{n}"), "own@example.com"));
+    }
+    requests.join_all().await;
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pplns_email_verification WHERE address = $1")
+            .bind(address.as_str())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(open, 1);
+
+    let last = bp_db::find_open_email_verification(&pool, &address)
+        .await
+        .unwrap()
+        .expect("one is open");
+    let bound = bp_db::redeem_email_verification(&pool, &last, now)
+        .await
+        .unwrap();
+    assert_eq!(bound.expect("binds").email, "own@example.com");
+    bp_test_support::delete_email_binding(&pool, address.as_str()).await;
 }

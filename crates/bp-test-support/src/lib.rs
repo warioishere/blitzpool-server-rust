@@ -402,12 +402,14 @@ pub async fn seed_verified_email(pool: &PgPool, address: &str, email: &str) {
     .expect("seed verified email");
 }
 
-/// Removes the email binding [`seed_verified_email`] recorded.
+/// Removes the email binding of `address` and what is waiting to become one.
 pub async fn delete_email_binding(pool: &PgPool, address: &str) {
-    let _ = sqlx::query("DELETE FROM pplns_address_email WHERE address = $1")
-        .bind(address)
-        .execute(pool)
-        .await;
+    for delete in [
+        "DELETE FROM pplns_address_email WHERE address = $1",
+        "DELETE FROM pplns_email_verification WHERE address = $1",
+    ] {
+        let _ = sqlx::query(delete).bind(address).execute(pool).await;
+    }
 }
 
 /// Per-test-binary logical-DB ranges: connecting flushes the DB, so tests

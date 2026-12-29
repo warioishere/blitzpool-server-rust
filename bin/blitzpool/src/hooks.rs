@@ -176,9 +176,9 @@ impl SmtpEmailVerificationHooks {
 
 #[async_trait]
 impl EmailVerificationHooks for SmtpEmailVerificationHooks {
-    async fn send_verification(&self, ctx: ApiVerificationContext) {
+    async fn send_verification(&self, ctx: ApiVerificationContext) -> bool {
         let Some(smtp) = self.smtp.as_ref() else {
-            return;
+            return false;
         };
         let tpl_ctx = TplVerificationContext {
             address: ctx.address.clone(),
@@ -191,9 +191,11 @@ impl EmailVerificationHooks for SmtpEmailVerificationHooks {
                 %err,
                 to = %ctx.to_email,
                 address = %ctx.address,
-                "smtp: send_verification failed (best-effort)"
+                "smtp: send_verification failed"
             );
+            return false;
         }
+        true
     }
 
     async fn send_binding_change_attempt(&self, ctx: ApiBindingChangeContext) {
