@@ -97,13 +97,6 @@ async fn insert_group_returns_row_with_defaults() {
     )
     .await
     .expect("insert");
-    // A binary that still routes on `active` must see a new group as live.
-    let (active,): (bool,) = sqlx::query_as("SELECT active FROM pplns_group WHERE id = $1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .expect("read active");
-    assert!(active);
     // The helper writes on its own pool connection, outside `tx`, so the row
     // is cleaned up by hand.
     sqlx::query("DELETE FROM pplns_group WHERE id = $1")
@@ -595,15 +588,6 @@ async fn invitation_status_update_by_token() {
         .await
         .expect("ins");
     assert_eq!(inv.status, "pending");
-    // A binary one release older accepts only `'open'`; the column default
-    // is `'directed'`.
-    let invite_type: String =
-        sqlx::query_scalar(r#"SELECT "inviteType" FROM pplns_group_invitation WHERE token = $1"#)
-            .bind(&token)
-            .fetch_one(&pool)
-            .await
-            .expect("inviteType");
-    assert_eq!(invite_type, "open");
     assert!(!inv.approval_required);
 
     assert_eq!(invitation_status(&pool, &token).await, "pending");

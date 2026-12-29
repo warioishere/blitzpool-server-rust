@@ -710,19 +710,9 @@ async fn delete_all(
     let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
     purge_address_stats(&state.pool, &addr).await?;
     bp_db::delete_clients_for_address(&state.pool, &addr).await?;
-    // The address-settings row is EMPTIED, not deleted: dropping it would
-    // take `allTimeBestDifficulty` with it, the one value no path may lower.
-    // What stays is the leaderboard record, which carries no address.
-    sqlx::query!(
-        r#"UPDATE address_settings_entity
-           SET "miscCoinbaseScriptData" = NULL,
-               "updatedAt" = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint
-           WHERE address = $1"#,
-        addr.as_str()
-    )
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::Db(bp_db::DbError::Sqlx(e)))?;
+    // The address-settings row stays: dropping it would take
+    // `allTimeBestDifficulty` with it, the one value no path may lower. It is
+    // the leaderboard record.
     // Best-effort: drop the live hashes too, or the purged miner keeps
     // reporting hashrate for up to the TTL. Failure only delays that.
     if let Err(e) = bp_client_live::delete_address_live_keys(state.redis.as_ref(), &addr).await {

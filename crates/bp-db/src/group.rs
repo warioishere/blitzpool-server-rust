@@ -452,9 +452,7 @@ pub struct PplnsGroupJoinRequestRow {
 // ── Group-mgmt service-layer writes ─────────────────────────────────
 
 /// INSERT a new `pplns_group` row and return it read back. The caller sets
-/// `isPublic`; a new group starts private. `active` is written for the
-/// binaries that still route on it: a group is routable while it is not
-/// dissolved.
+/// `isPublic`; a new group starts private.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_pplns_group<'e, E>(
     executor: E,
@@ -472,9 +470,9 @@ where
     sqlx::query_as!(
         PplnsGroupRow,
         r#"INSERT INTO pplns_group
-             (id, name, "creatorAddress", "adminTokenHash", active,
+             (id, name, "creatorAddress", "adminTokenHash",
               "createdAt", "updatedAt", "isPublic", "payoutMode")
-           VALUES ($1, $2, $3, $4, true, $5, $5, $6, $7)
+           VALUES ($1, $2, $3, $4, $5, $5, $6, $7)
            RETURNING
             id AS "id!",
             name AS "name!",
@@ -757,10 +755,9 @@ fn patch_triple_bool(f: &PatchField<bool>) -> (bool, bool, bool) {
     }
 }
 
-/// Mark a group dissolved: stamp `dissolvedAt = now`, bump `updatedAt`, and
-/// clear `active` for the binaries that still route on it. Idempotent — a
-/// second call is a no-op because the WHERE clause guards against
-/// already-dissolved rows.
+/// Mark a group dissolved: stamp `dissolvedAt = now` and bump `updatedAt`.
+/// Idempotent — a second call is a no-op because the WHERE clause guards
+/// against already-dissolved rows.
 pub async fn update_pplns_group_dissolved<'e, E>(
     executor: E,
     group_id: Uuid,
@@ -771,7 +768,7 @@ where
 {
     let result = sqlx::query!(
         r#"UPDATE pplns_group
-           SET "dissolvedAt" = $1, active = false, "updatedAt" = $1
+           SET "dissolvedAt" = $1, "updatedAt" = $1
            WHERE id = $2 AND "dissolvedAt" IS NULL"#,
         now_ms,
         group_id,
@@ -966,8 +963,6 @@ pub async fn list_live_pplns_group_ids(pool: &PgPool) -> Result<Vec<uuid::Uuid>,
 // ── Invitations ─────────────────────────────────────────────────────
 
 /// INSERT a fresh open invite (a shareable link). Returns the read-back row.
-/// `"inviteType"` is written as `'open'`: the column defaults to `'directed'`,
-/// and a binary one release older accepts only `'open'` invitations.
 pub async fn insert_pplns_group_invitation<'e, E>(
     executor: E,
     token: &str,
@@ -982,9 +977,9 @@ where
     sqlx::query_as!(
         PplnsGroupInvitationRow,
         r#"INSERT INTO pplns_group_invitation
-             (token, "groupId", status, "createdAt", "expiresAt", "inviteType",
+             (token, "groupId", status, "createdAt", "expiresAt",
               "approvalRequired")
-           VALUES ($1, $2, 'pending', $3, $4, 'open', $5)
+           VALUES ($1, $2, 'pending', $3, $4, $5)
            RETURNING
             token AS "token!",
             "groupId" AS "group_id!",
