@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "blitzpool"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "arc-swap",
  "async-channel",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "bp-api"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "axum",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "bp-bitcoin"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-http",
  "bp-regtest-harness",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "bp-blockparty"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
  "serde",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "bp-blockparty-engine"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "bp-client-live"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
  "redis",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "bp-coinbase-snapshot"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bitcoin",
  "bp-common",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "bp-common"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "getrandom 0.4.4",
  "proptest",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "bp-config"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "serde",
  "thiserror 2.0.27",
@@ -812,14 +812,14 @@ dependencies = [
 
 [[package]]
 name = "bp-cron-utils"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "jiff",
 ]
 
 [[package]]
 name = "bp-db"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-blockparty",
  "bp-common",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "bp-geoip"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-http",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "bp-group-mgmt"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
  "getrandom 0.4.4",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "bp-group-mgmt-engine"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-common",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "bp-group-solo-engine"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "bp-http"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "reqwest",
  "rustls",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "bp-inflight-cache"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "thiserror 2.0.27",
  "tokio",
@@ -924,11 +924,11 @@ dependencies = [
 
 [[package]]
 name = "bp-jobs-lifecycle"
-version = "2.4.6"
+version = "2.4.7"
 
 [[package]]
 name = "bp-metrics"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-http",
  "metrics",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "bp-mining-job"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "bp-mining-mode"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
  "uuid",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "bp-mode-payouts"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-blockparty",
  "bp-blockparty-engine",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "bp-notifications"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "bp-pplns"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bitcoin",
  "bp-common",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "bp-pplns-engine"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "bp-regtest-harness"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-bitcoin",
  "bp-http",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "bp-session-persistence"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-client-live",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "bp-share"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "hex",
  "num-bigint",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "bp-share-hook"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-common",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "bp-share-stats-sink"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-common",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "bp-share-stream"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bp-share-hook",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "bp-stats"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
  "parking_lot 0.13.0",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "bp-stratum-v1"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "bp-stratum-v2"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "bp-template-distribution"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "async-channel",
  "bitcoin_core_sv2",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "bp-test-support"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bitcoin",
  "bp-mining-job",
@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "bp-vardiff"
-version = "2.4.6"
+version = "2.4.7"
 dependencies = [
  "bp-common",
 ]
