@@ -335,10 +335,12 @@ impl ChainView for TdpHandle {
 /// retry is dropped as a duplicate.
 #[async_trait]
 pub(crate) trait DeclaredBlockBooker: Send + Sync {
-    /// Books what `actual_coinbase`, the block's own coinbase, paid.
+    /// Books what `actual_coinbase`, the block's own coinbase, paid, in the
+    /// mode the proven distribution was built for.
     async fn book(
         &self,
         record: FoundBlockRecord,
+        mode: bp_mining_mode::MiningModeResult,
         payouts_fingerprint: [u8; 32],
         actual_coinbase: bp_coinbase_snapshot::ActualCoinbase,
     ) -> bool;
@@ -353,11 +355,13 @@ impl DeclaredBlockBooker for crate::block_sink::TdpBlockSubmissionSink {
     async fn book(
         &self,
         record: FoundBlockRecord,
+        mode: bp_mining_mode::MiningModeResult,
         payouts_fingerprint: [u8; 32],
         actual_coinbase: bp_coinbase_snapshot::ActualCoinbase,
     ) -> bool {
         self.book_declared_block_found(
             record,
+            mode,
             actual_coinbase.total_value_sats,
             payouts_fingerprint,
             Some(actual_coinbase),
@@ -508,6 +512,7 @@ impl ProductionJdpBlockSink {
                     block_hash: hash.to_string(),
                     block_data: serialize_hex(header),
                 },
+                booking.mode,
                 booking.payouts_fingerprint,
                 actual,
             )
@@ -1186,6 +1191,7 @@ be619409085a2ef15b0a8012000000000000000000000000000000000000000000000000000\
     struct RecordingBooker {
         booked: StdMutex<Vec<(u64, [u8; 32])>>,
         hashes: StdMutex<Vec<String>>,
+        modes: StdMutex<Vec<bp_mining_mode::MiningModeResult>>,
         wrote_nothing: bool,
         /// Blocks recorded WITHOUT a ledger entry, kept apart from `booked`.
         recorded: StdMutex<Vec<String>>,
@@ -1205,6 +1211,7 @@ be619409085a2ef15b0a8012000000000000000000000000000000000000000000000000000\
         async fn book(
             &self,
             record: FoundBlockRecord,
+            mode: bp_mining_mode::MiningModeResult,
             fp: [u8; 32],
             actual: bp_coinbase_snapshot::ActualCoinbase,
         ) -> bool {
@@ -1212,6 +1219,7 @@ be619409085a2ef15b0a8012000000000000000000000000000000000000000000000000000\
                 .lock()
                 .unwrap()
                 .push((actual.total_value_sats, fp));
+            self.modes.lock().unwrap().push(mode);
             self.session_ids.lock().unwrap().push(record.session_id);
             self.hashes.lock().unwrap().push(record.block_hash);
             !self.wrote_nothing
@@ -1245,6 +1253,11 @@ be619409085a2ef15b0a8012000000000000000000000000000000000000000000000000000\
             "the durable row must carry the JDP session id, eight characters wide"
         );
         assert_eq!(ids[0].len(), 8, "blocks_entity.\"sessionId\" is varchar(8)");
+        assert_eq!(
+            *booker.modes.lock().unwrap(),
+            vec![a_booking().mode],
+            "booked in the mode the declaration proved"
+        );
     }
 
     /// A tip and no template; booking takes revenue from the block's coinbase.
@@ -1340,6 +1353,7 @@ be619409085a2ef15b0a8012000000000000000000000000000000000000000000000000000\
     fn a_booking() -> PayoutBooking {
         PayoutBooking {
             distribution_id: 7,
+            mode: bp_mining_mode::MiningModeResult::GroupSolo(uuid::Uuid::from_u128(7)),
             payouts_fingerprint: [0x11; 32],
             reference_reward_sats: 5_000_000_000,
         }

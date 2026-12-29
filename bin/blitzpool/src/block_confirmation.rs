@@ -615,10 +615,10 @@ mod declared_block_booking_regtest {
             .await
             .expect("GroupSoloEngine::spawn");
 
-            // The gate decides which engine books; its default for an unknown
-            // address is SOLO, which books nothing.
+            // The gate knows no session of the finder, as when its mining
+            // connection closed before the solution arrived: the booking has to
+            // take the mode from the declaration.
             let gate = Arc::new(crate::engines::BlitzpoolModeGate::new());
-            gate.set_mode(&miners[0], bp_mining_mode::MiningModeResult::Pplns);
 
             let node = RegtestNode::start_with(regtest_cfg)
                 .await
@@ -809,6 +809,7 @@ mod declared_block_booking_regtest {
                         block_hash: block_hash.to_string(),
                         block_data: self.block_hex.clone(),
                     },
+                    bp_mining_mode::MiningModeResult::Pplns,
                     self.actual.total_value_sats,
                     self.fingerprint,
                     actual,
@@ -1165,6 +1166,15 @@ mod declared_block_booking_regtest {
         let Some(c) = Chain::setup(DB_LOST_SUBMIT).await else {
             return;
         };
+        // Found on the mining side, whose session registers the mode.
+        c.gate
+            .set_mode(&c.miners[0], bp_mining_mode::MiningModeResult::Pplns);
+        let template_id = c
+            .tdp
+            .current_snapshot()
+            .new_template
+            .expect("the fixture mined on a template")
+            .template_id;
         let block_bytes = hex::decode(&c.block_hex).expect("block hex");
         let header: [u8; 80] = block_bytes[..80].try_into().expect("80-byte header");
         let coinbase_tx = bitcoin::consensus::serialize(&c.coinbase_tx);
@@ -1176,7 +1186,7 @@ mod declared_block_booking_regtest {
                 sink.submit_and_emit(
                     crate::block_sink::PoolBuiltSolution {
                         protocol: "SV1",
-                        template_id: 0,
+                        template_id,
                         header: &header,
                         coinbase_tx,
                         reward_sats: 5_000_000_000,
@@ -1350,12 +1360,8 @@ mod declared_block_booking_regtest {
                     .expect("seed group share");
             }
 
-            // Without this the gate answers Solo, which books nothing.
+            // No session here either; see the PPLNS fixture.
             let gate = Arc::new(crate::engines::BlitzpoolModeGate::new());
-            gate.set_mode(
-                &members[0],
-                bp_mining_mode::MiningModeResult::GroupSolo(group_id),
-            );
 
             let node = RegtestNode::start_with(regtest_cfg)
                 .await
@@ -1508,6 +1514,7 @@ mod declared_block_booking_regtest {
                         block_hash: block_hash.to_string(),
                         block_data: self.block_hex.clone(),
                     },
+                    bp_mining_mode::MiningModeResult::GroupSolo(self.group_id),
                     self.actual.total_value_sats,
                     fingerprint,
                     actual,

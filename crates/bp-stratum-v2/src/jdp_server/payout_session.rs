@@ -639,7 +639,10 @@ mod tests {
                 bp_common::StreamKind::Solo,
             ),
             (
-                SessionDistribution::Served(DistributionAccounting::GroupSolo(miner.clone())),
+                SessionDistribution::Served(DistributionAccounting::GroupSolo(
+                    miner.clone(),
+                    uuid::Uuid::nil(),
+                )),
                 bp_common::StreamKind::GroupSolo,
             ),
             (
@@ -668,7 +671,7 @@ mod tests {
         for (accounting, built_for) in [
             (DistributionAccounting::Solo(miner.clone()), Sk::Solo),
             (
-                DistributionAccounting::GroupSolo(miner.clone()),
+                DistributionAccounting::GroupSolo(miner.clone(), uuid::Uuid::nil()),
                 Sk::GroupSolo,
             ),
             (DistributionAccounting::PoolWide, Sk::Pplns),
@@ -696,7 +699,7 @@ mod tests {
         for accounting in [
             DistributionAccounting::PoolWide,
             DistributionAccounting::Solo(miner.clone()),
-            DistributionAccounting::GroupSolo(miner),
+            DistributionAccounting::GroupSolo(miner, uuid::Uuid::nil()),
         ] {
             assert_eq!(
                 SessionDistribution::Served(accounting.clone()).accounting(),

@@ -140,6 +140,9 @@ pub struct PayoutBooking {
     /// ext 0x0003/SetPayoutDistribution `distribution_id` the declaration
     /// referenced.
     pub distribution_id: u64,
+    /// The accounting the distribution was built for. Not the address's mode
+    /// when the block is found: its mining session may be gone by then.
+    pub mode: bp_mining_mode::MiningModeResult,
     /// Settlement-snapshot weights fingerprint. Zeroed = the mode books
     /// without a snapshot.
     pub payouts_fingerprint: [u8; 32],

@@ -5778,6 +5778,7 @@ pub(crate) mod tests {
         entry.declared_job.distribution_id = Some(distribution_id);
         entry.declared_job.booking = Some(crate::jdp::dynamic_outputs::PayoutBooking {
             distribution_id,
+            mode: bp_mining_mode::MiningModeResult::Solo,
             payouts_fingerprint: [0u8; 32],
             reference_reward_sats: 312_500_000,
         });
@@ -7244,10 +7245,26 @@ pub(crate) mod tests {
             (Acct::Solo(me()), StreamKind::Pplns, false),
             (Acct::Solo(me()), StreamKind::GroupSolo, false),
             (Acct::Solo(me()), StreamKind::Blockparty, false),
-            (Acct::GroupSolo(me()), StreamKind::GroupSolo, true),
-            (Acct::GroupSolo(me()), StreamKind::Pplns, false),
-            (Acct::GroupSolo(me()), StreamKind::Solo, false),
-            (Acct::GroupSolo(me()), StreamKind::Blockparty, false),
+            (
+                Acct::GroupSolo(me(), uuid::Uuid::nil()),
+                StreamKind::GroupSolo,
+                true,
+            ),
+            (
+                Acct::GroupSolo(me(), uuid::Uuid::nil()),
+                StreamKind::Pplns,
+                false,
+            ),
+            (
+                Acct::GroupSolo(me(), uuid::Uuid::nil()),
+                StreamKind::Solo,
+                false,
+            ),
+            (
+                Acct::GroupSolo(me(), uuid::Uuid::nil()),
+                StreamKind::Blockparty,
+                false,
+            ),
         ];
 
         for (accounting, stream, accepted_expected) in cases {
@@ -7331,7 +7348,10 @@ pub(crate) mod tests {
 
         // Opened Solo, then joined a group: the gate says GroupSolo, the
         // template stream is still Solo.
-        for (accounting, accept) in [(Acct::GroupSolo(me()), true), (Acct::Solo(me()), false)] {
+        for (accounting, accept) in [
+            (Acct::GroupSolo(me(), uuid::Uuid::nil()), true),
+            (Acct::Solo(me()), false),
+        ] {
             let mut s = negotiated_session_with_extended_channel();
             s.set_stream(StreamKind::Solo);
             s.accounting_stream = StreamKind::GroupSolo;
@@ -7375,7 +7395,7 @@ pub(crate) mod tests {
         s.set_stream(StreamKind::Solo);
         s.accounting_stream = StreamKind::GroupSolo;
         let cid = s.primary_channel.unwrap();
-        let entry = distribution_entry(Acct::GroupSolo(me()));
+        let entry = distribution_entry(Acct::GroupSolo(me(), uuid::Uuid::nil()));
         let blob = conformant_outputs(&entry, 312_500_000);
         let declared = declared_under_distribution(
             bridge_entry_declaring(

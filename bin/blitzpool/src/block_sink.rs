@@ -215,9 +215,12 @@ pub(crate) struct FoundBlockRecord {
 /// the Core by [`TdpBlockSubmissionSink::emit_block_found`]. Named fields keep
 /// the same-typed strings visible at the call site.
 struct BlockFoundInputs {
-    /// Also what the mode gate is asked: a wrong value books the block
-    /// against another mode, or Solo, which writes no ledger at all.
     address: String,
+    /// The mode a declaration proved the block to pay. `None` for a block found
+    /// on the mining side, whose own session has registered its mode, and for
+    /// one that is only recorded: then the mode gate is asked for the address,
+    /// which answers Solo without a live session.
+    proven_mode: Option<MiningModeResult>,
     worker: String,
     /// Lands in `varchar(8)`; Postgres errors instead of truncating.
     session_id: String,
@@ -391,12 +394,14 @@ impl TdpBlockSubmissionSink {
     pub(crate) async fn book_declared_block_found(
         &self,
         record: FoundBlockRecord,
+        mode: MiningModeResult,
         reward_sats: u64,
         payouts_fingerprint: [u8; 32],
         actual_coinbase: Option<ActualCoinbase>,
     ) -> bool {
         self.emit_block_found(BlockFoundInputs {
             address: record.miner_address,
+            proven_mode: Some(mode),
             worker: "jdp".to_string(),
             session_id: record.session_id,
             booking: Booking::Book { reward_sats },
@@ -417,6 +422,7 @@ impl TdpBlockSubmissionSink {
     ) -> bool {
         self.emit_block_found(BlockFoundInputs {
             address: record.miner_address,
+            proven_mode: None,
             worker: "jdp".to_string(),
             session_id: record.session_id,
             booking: Booking::RecordOnly,
@@ -456,6 +462,7 @@ impl TdpBlockSubmissionSink {
     async fn emit_block_found(&self, found: BlockFoundInputs) -> bool {
         let BlockFoundInputs {
             address,
+            proven_mode,
             worker,
             session_id,
             booking,
@@ -464,7 +471,8 @@ impl TdpBlockSubmissionSink {
             payouts_fingerprint,
             actual_coinbase,
         } = found;
-        let resolved = self.mode_gate.lookup_mode(&address);
+        let known = proven_mode.or_else(|| self.mode_gate.lookup_known(&address));
+        let resolved = known.unwrap_or(MiningModeResult::Solo);
 
         let Some(height) = self
             .derive_block_height(&self.bitcoin_rpc, &block_data)
@@ -479,7 +487,7 @@ impl TdpBlockSubmissionSink {
 
         // The Redis-independent record the ledger can be reconciled against.
         // Best-effort: a failure must not abort the publish below. Only a
-        // mode the gate knows is recorded; the reconcile reports a block
+        // mode that is known is recorded; the reconcile reports a block
         // recorded without one.
         if let Err(err) = bp_db::insert_found_block(
             &self.pool,
@@ -489,7 +497,7 @@ impl TdpBlockSubmissionSink {
                 worker: &worker,
                 session_id: &session_id,
                 block_data: &block_data,
-                mode: self.mode_gate.lookup_known(&address).map(|r| r.mode()),
+                mode: known.map(|r| r.mode()),
             },
         )
         .await
@@ -1043,8 +1051,10 @@ impl TdpBlockSubmissionSink {
             "block-found: submitting solution via TDP"
         );
 
-        // A failed submit means the TDP worker is gone and the block never
-        // reached Core: reporting it would park a booking that cannot confirm.
+        // A failed submit means the block never reached Core: the TDP worker is
+        // gone, or the node restarted since the job's template. Reporting it
+        // would announce a block that is none and park a booking that cannot
+        // confirm.
         if let Err(err) = self
             .select_handle(stream)
             .submit_solution(
@@ -1071,6 +1081,7 @@ impl TdpBlockSubmissionSink {
 
         self.emit_block_found(BlockFoundInputs {
             address: address.to_string(),
+            proven_mode: None,
             worker: worker.to_string(),
             session_id: session_id.to_string(),
             booking: Booking::Book { reward_sats },
@@ -1135,6 +1146,7 @@ impl Sv2BlockSubmissionSink for TdpBlockSubmissionSink {
             );
             self.emit_block_found(BlockFoundInputs {
                 address: address.to_string(),
+                proven_mode: None,
                 worker: worker.to_string(),
                 session_id: session_id_hex.to_string(),
                 booking,

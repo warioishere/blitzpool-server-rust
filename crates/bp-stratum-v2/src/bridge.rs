@@ -166,16 +166,28 @@ pub enum DistributionAccounting {
     PoolWide,
     /// Tailored to one Solo miner: its block pays that miner.
     Solo(AddressId),
-    /// Tailored to one group's finder: its block splits across the group.
-    GroupSolo(AddressId),
+    /// Tailored to one group's finder: its block splits across the group. The
+    /// group as of the build, since the finder may have left it by the time a
+    /// block on this plan is booked.
+    GroupSolo(AddressId, uuid::Uuid),
 }
 
 impl DistributionAccounting {
+    /// The mode a block paying this distribution is booked in.
+    pub fn mode(&self) -> bp_mining_mode::MiningModeResult {
+        use bp_mining_mode::MiningModeResult;
+        match self {
+            Self::PoolWide => MiningModeResult::Pplns,
+            Self::Solo(_) => MiningModeResult::Solo,
+            Self::GroupSolo(_, group) => MiningModeResult::GroupSolo(*group),
+        }
+    }
+
     /// The address a tailored entry names; `None` for pool-wide.
     pub fn owner(&self) -> Option<&AddressId> {
         match self {
             Self::PoolWide => None,
-            Self::Solo(owner) | Self::GroupSolo(owner) => Some(owner),
+            Self::Solo(owner) | Self::GroupSolo(owner, _) => Some(owner),
         }
     }
 }
@@ -191,7 +203,7 @@ pub fn accounting_matches_stream(
     use bp_common::StreamKind as Sk;
     use DistributionAccounting as Acct;
     match (accounting, stream) {
-        (Acct::Solo(_), Sk::Solo) | (Acct::GroupSolo(_), Sk::GroupSolo) => true,
+        (Acct::Solo(_), Sk::Solo) | (Acct::GroupSolo(..), Sk::GroupSolo) => true,
         (Acct::PoolWide, Sk::Pplns) => true,
 
         (Acct::PoolWide, Sk::Solo)
@@ -200,9 +212,9 @@ pub fn accounting_matches_stream(
         | (Acct::Solo(_), Sk::Pplns)
         | (Acct::Solo(_), Sk::GroupSolo)
         | (Acct::Solo(_), Sk::Blockparty)
-        | (Acct::GroupSolo(_), Sk::Pplns)
-        | (Acct::GroupSolo(_), Sk::Solo)
-        | (Acct::GroupSolo(_), Sk::Blockparty) => false,
+        | (Acct::GroupSolo(..), Sk::Pplns)
+        | (Acct::GroupSolo(..), Sk::Solo)
+        | (Acct::GroupSolo(..), Sk::Blockparty) => false,
     }
 }
 
@@ -214,7 +226,7 @@ pub fn accounting_matches_stream(
 /// different question.
 fn accounting_owned_by(accounting: &DistributionAccounting, miner: &str) -> bool {
     match accounting {
-        DistributionAccounting::Solo(owner) | DistributionAccounting::GroupSolo(owner) => {
+        DistributionAccounting::Solo(owner) | DistributionAccounting::GroupSolo(owner, _) => {
             owner.as_str() == miner
         }
         DistributionAccounting::PoolWide => true,

@@ -1215,6 +1215,7 @@ dependencies = [
  "bp-jobs-lifecycle",
  "bp-metrics",
  "bp-mining-job",
+ "bp-mining-mode",
  "bp-regtest-harness",
  "bp-share",
  "bp-share-hook",
@@ -1226,7 +1227,6 @@ dependencies = [
  "criterion",
  "getrandom 0.4.4",
  "hex",
- "proptest",
  "secp256k1 0.28.2",
  "serde_json",
  "smallvec",
@@ -1236,6 +1236,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

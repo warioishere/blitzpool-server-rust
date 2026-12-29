@@ -440,6 +440,7 @@ async fn jdp_push_distribution_end_to_end() {
             c.backing,
             CandidateBacking::Bookable(PayoutBooking {
                 distribution_id: FIRST_ID,
+                mode: bp_mining_mode::MiningModeResult::Pplns,
                 payouts_fingerprint: FINGERPRINT,
                 reference_reward_sats: REFERENCE_REWARD,
             }),
@@ -1157,6 +1158,7 @@ impl PayoutDistributionSource for FlippableSource {
             GateAnswer::GroupSolo => TailoredDistribution::Built {
                 accounting: bp_stratum_v2::bridge::DistributionAccounting::GroupSolo(
                     self.miner.clone(),
+                    uuid::Uuid::nil(),
                 ),
                 built: Box::new(self.built()),
             },

@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bp_blockparty_engine::BlockpartyService;
-use bp_common::{AddressId, MiningMode};
+use bp_common::AddressId;
 use bp_group_solo_engine::engine::GroupSoloEngine;
 use bp_mining_job::SoloFeeConfig;
 use bp_mining_job::{PayoutResolver, ResolvedPayouts};
+use bp_mining_mode::MiningModeResult;
 use bp_mode_payouts::{ModeBuild, ModeEngines};
 use bp_pplns_engine::engine::PplnsEngine;
 use bp_stratum_v2::bridge::DistributionAccounting;
@@ -97,7 +98,7 @@ enum TailoredMode {
     /// Built only while the Solo coinbase carries a fee output
     /// ([`solo_fee_output`]); without one the base protocol serves Solo.
     Solo,
-    GroupSolo,
+    GroupSolo(uuid::Uuid),
 }
 
 /// What JDP serves a mode — the whole answer, not a yes/no.
@@ -115,12 +116,14 @@ enum JdpDistributionFor {
 /// so a new mode cannot reach a builder it was never classified for.
 /// Blockparty (a rental) is deliberately refused, including the pool-wide
 /// distribution, so it declares nothing the pool cannot account for.
-fn jdp_distribution_for(mode: MiningMode) -> JdpDistributionFor {
+fn jdp_distribution_for(mode: MiningModeResult) -> JdpDistributionFor {
     match mode {
-        MiningMode::Pplns => JdpDistributionFor::PoolWide,
-        MiningMode::Solo => JdpDistributionFor::Tailored(TailoredMode::Solo),
-        MiningMode::GroupSolo => JdpDistributionFor::Tailored(TailoredMode::GroupSolo),
-        MiningMode::Blockparty => JdpDistributionFor::Nothing,
+        MiningModeResult::Pplns => JdpDistributionFor::PoolWide,
+        MiningModeResult::Solo => JdpDistributionFor::Tailored(TailoredMode::Solo),
+        MiningModeResult::GroupSolo(group) => {
+            JdpDistributionFor::Tailored(TailoredMode::GroupSolo(group))
+        }
+        MiningModeResult::Blockparty(_) => JdpDistributionFor::Nothing,
     }
 }
 
@@ -144,7 +147,7 @@ fn solo_fee_output(entries: &[(String, u64)], fee: &SoloFeeConfig) -> Option<(St
 fn accounting_for(tailored: TailoredMode, miner: &AddressId) -> DistributionAccounting {
     match tailored {
         TailoredMode::Solo => DistributionAccounting::Solo(miner.clone()),
-        TailoredMode::GroupSolo => DistributionAccounting::GroupSolo(miner.clone()),
+        TailoredMode::GroupSolo(group) => DistributionAccounting::GroupSolo(miner.clone(), group),
     }
 }
 
@@ -303,7 +306,7 @@ impl bp_stratum_v2::jdp_server::PayoutDistributionSource for ProductionDistribut
             );
             return TailoredDistribution::ModeUnknown;
         };
-        let tailored = match jdp_distribution_for(known.mode()) {
+        let tailored = match jdp_distribution_for(known) {
             JdpDistributionFor::PoolWide => return TailoredDistribution::PoolWide,
             JdpDistributionFor::Nothing => {
                 warn!(
@@ -470,24 +473,26 @@ mod tests {
         );
     }
 
+    const GROUP: uuid::Uuid = uuid::Uuid::from_u128(7);
+
     /// Pins the full mode → JDP distribution map, every mode named.
     #[test]
     fn jdp_answers_every_mode_with_exactly_one_distribution() {
         assert_eq!(
-            jdp_distribution_for(MiningMode::Pplns),
+            jdp_distribution_for(MiningModeResult::Pplns),
             JdpDistributionFor::PoolWide,
             "PPLNS rides the shared window — that IS its accounting"
         );
         assert_eq!(
-            jdp_distribution_for(MiningMode::Solo),
+            jdp_distribution_for(MiningModeResult::Solo),
             JdpDistributionFor::Tailored(TailoredMode::Solo)
         );
         assert_eq!(
-            jdp_distribution_for(MiningMode::GroupSolo),
-            JdpDistributionFor::Tailored(TailoredMode::GroupSolo)
+            jdp_distribution_for(MiningModeResult::GroupSolo(GROUP)),
+            JdpDistributionFor::Tailored(TailoredMode::GroupSolo(GROUP))
         );
         assert_eq!(
-            jdp_distribution_for(MiningMode::Blockparty),
+            jdp_distribution_for(MiningModeResult::Blockparty(GROUP)),
             JdpDistributionFor::Nothing,
             "a rental is not served over JDP, and must not fall back to pool-wide"
         );
@@ -501,12 +506,12 @@ mod tests {
         let miner = AddressId::new("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080".to_string())
             .expect("address");
         for mode in [
-            MiningMode::Pplns,
-            MiningMode::Solo,
-            MiningMode::GroupSolo,
-            MiningMode::Blockparty,
+            MiningModeResult::Pplns,
+            MiningModeResult::Solo,
+            MiningModeResult::GroupSolo(GROUP),
+            MiningModeResult::Blockparty(GROUP),
         ] {
-            let probed = bp_common::StreamKind::for_mode(mode);
+            let probed = bp_common::StreamKind::for_mode(mode.mode());
             // Via the same functions `build_for_miner` calls, so swapped arms
             // in `accounting_for` fail here.
             let built = match jdp_distribution_for(mode) {
@@ -521,6 +526,7 @@ mod tests {
                 "{mode:?} is built as {built:?} but probes as {probed:?} — a session on this \
                  mode would rebuild its plan on every frame"
             );
+            assert_eq!(built.mode(), mode, "a block on it is booked in that mode");
         }
     }
 
@@ -573,8 +579,8 @@ mod tests {
     #[test]
     fn the_two_tailored_modes_are_distinct() {
         assert_ne!(
-            jdp_distribution_for(MiningMode::Solo),
-            jdp_distribution_for(MiningMode::GroupSolo)
+            jdp_distribution_for(MiningModeResult::Solo),
+            jdp_distribution_for(MiningModeResult::GroupSolo(GROUP))
         );
     }
 

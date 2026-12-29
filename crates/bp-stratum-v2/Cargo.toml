@@ -15,15 +15,16 @@ workspace = true
 bp-common = { workspace = true }
 bp-share = { workspace = true }
 bp-mining-job = { workspace = true }
+bp-mining-mode = { workspace = true }
 bp-template-distribution = { workspace = true }
 bp-stats = { workspace = true }
 # Job-lifecycle math (retire-not-clear, classify, age_entries) is shared
-# with bp-stratum-v1 — extracted as a pure-math leaf 2026-05-16. See
+# with bp-stratum-v1 — a pure-math leaf. See
 # `bp_jobs_lifecycle::LifecycleConfig` for the grace/retention constants the
 # SV2 path would otherwise duplicate.
 bp-jobs-lifecycle = { workspace = true }
 # Classic vardiff (sliding-window shares-per-minute) is shared with
-# bp-stratum-v1 — extracted as a pure-math leaf 2026-05-16. Every SV2
+# bp-stratum-v1 — a pure-math leaf. Every SV2
 # channel retargets through it via `bp_vardiff::VarDiffEngine`.
 bp-vardiff = { workspace = true }
 # Prometheus counters for protocol-level events. The `record_*` helpers
@@ -35,10 +36,10 @@ bp-metrics = { workspace = true }
 # adapter wraps `bp_stratum_v2::hooks::AcceptedShareSink` into it.
 bp-share-hook = { workspace = true }
 
-# Generic SV2 protocol plumbing — runtime-deps per 2026-05-16 strategy.
+# Generic SV2 protocol plumbing — runtime dependencies.
 # stratum-core gives us binary/codec/framing/noise/mining/parsers/
 # job_declaration/template_distribution sub-modules. stratum-apps gives
-# us the Noise-wrapped tokio TcpStream wrapper + task manager + key utils
+# us the Noise-wrapped tokio TcpStream wrapper, key utils and the user_identity TLV parser
 # (feature = "pool" pulls network + config + core + with_buffer_pool).
 stratum-core = { workspace = true }
 stratum-apps = { workspace = true }
@@ -51,6 +52,7 @@ bitcoin = { workspace = true }
 # Async runtime + utilities.
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+uuid = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 # Inline-storage Vec replacement for the per-share extranonce buffer
@@ -70,7 +72,6 @@ bp-test-support = { workspace = true }
 bp-regtest-harness = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros"] }
 hex = { workspace = true }
-proptest = { workspace = true }
 smallvec = { workspace = true }
 bp-share = { workspace = true }
 # Regtest assertions read bitcoin-core RPC results (getblockheader,

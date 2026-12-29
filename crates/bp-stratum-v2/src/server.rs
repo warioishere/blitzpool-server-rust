@@ -3155,7 +3155,10 @@ mod tests {
                 payouts_fingerprint: Some([0x5A; 32]),
                 bookable: true,
             },
-            accounting: crate::bridge::DistributionAccounting::GroupSolo(owner.clone()),
+            accounting: crate::bridge::DistributionAccounting::GroupSolo(
+                owner.clone(),
+                uuid::Uuid::nil(),
+            ),
             jdp_session_id: Some(OLD_SESSION),
             published_at_ms,
         };

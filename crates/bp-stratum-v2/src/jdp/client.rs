@@ -732,6 +732,7 @@ pub fn declaration_refusal(
                 if entry.built.bookable {
                     declared_booking = Some(PayoutBooking {
                         distribution_id: entry.distribution_id,
+                        mode: entry.accounting.mode(),
                         payouts_fingerprint: entry.built.payouts_fingerprint.unwrap_or([0u8; 32]),
                         reference_reward_sats: entry.built.reference_reward_sats,
                     });
@@ -1794,9 +1795,17 @@ pub(crate) mod tests {
 
         for (accounting, mode, accept) in [
             (Acct::Solo(addr()), Sk::Solo, true),
-            (Acct::GroupSolo(addr()), Sk::GroupSolo, true),
+            (
+                Acct::GroupSolo(addr(), uuid::Uuid::nil()),
+                Sk::GroupSolo,
+                true,
+            ),
             (Acct::Solo(other.clone()), Sk::Solo, false),
-            (Acct::GroupSolo(other.clone()), Sk::GroupSolo, false),
+            (
+                Acct::GroupSolo(other.clone(), uuid::Uuid::nil()),
+                Sk::GroupSolo,
+                false,
+            ),
         ] {
             let entry = crate::bridge::PayoutDistributionEntry {
                 accounting: accounting.clone(),
@@ -1914,6 +1923,7 @@ pub(crate) mod tests {
             job.booking,
             Some(PayoutBooking {
                 distribution_id: 7,
+                mode: bp_mining_mode::MiningModeResult::Pplns,
                 payouts_fingerprint: [7u8; 32],
                 reference_reward_sats: 312_500_000,
             }),
@@ -2418,6 +2428,7 @@ pub(crate) mod tests {
             declared.booking,
             Some(PayoutBooking {
                 distribution_id: 7,
+                mode: bp_mining_mode::MiningModeResult::Pplns,
                 payouts_fingerprint: [7u8; 32],
                 reference_reward_sats: 312_500_000,
             })
