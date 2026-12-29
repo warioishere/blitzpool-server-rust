@@ -73,6 +73,23 @@ where
     .map_err(DbError::from)
 }
 
+/// Lock the party's row until the transaction ends. Every change to its roster
+/// or status takes this first and then reads, so two of them cannot both act on
+/// what they read before the other wrote.
+pub async fn lock_blockparty_group(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+) -> Result<Option<BlockpartyGroupRow>, DbError> {
+    sqlx::query_scalar!(
+        r#"SELECT id FROM blockparty_group WHERE id = $1 FOR UPDATE"#,
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(DbError::from)?;
+    find_blockparty_group(conn, id).await
+}
+
 pub async fn find_blockparty_group_by_name(
     pool: &PgPool,
     name: &str,
@@ -157,15 +174,18 @@ pub async fn list_blockparty_groups_non_dissolved(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn insert_blockparty_group(
-    pool: &PgPool,
+pub async fn insert_blockparty_group<'e, E>(
+    executor: E,
     id: Uuid,
     name: &str,
     admin_address: &AddressId,
     admin_token_hash: &str,
     status: BlockpartyStatus,
     created_at: i64,
-) -> Result<BlockpartyGroupRow, DbError> {
+) -> Result<BlockpartyGroupRow, DbError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as!(
         BlockpartyGroupRow,
         r#"INSERT INTO blockparty_group
@@ -191,7 +211,7 @@ pub async fn insert_blockparty_group(
         status.as_str(),
         created_at,
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(DbError::from)
 }
@@ -219,25 +239,24 @@ where
     .map_err(DbError::from)
 }
 
-pub async fn update_blockparty_group_last_share_and_status(
+/// Stamp a share of a routable party and make it active. `false`, and nothing
+/// written, for a party in any other status: a share still in flight when the
+/// party dissolved must not bring it back.
+pub async fn activate_blockparty_group_on_share(
     pool: &PgPool,
     id: Uuid,
-    last_share_at: i64,
-    status: BlockpartyStatus,
-    updated_at: i64,
-) -> Result<(), DbError> {
+    now_ms: i64,
+) -> Result<bool, DbError> {
     sqlx::query!(
         r#"UPDATE blockparty_group
-           SET "lastShareAt" = $2, status = $3, "updatedAt" = $4
-           WHERE id = $1"#,
+           SET "lastShareAt" = $2, status = 'active', "updatedAt" = $2
+           WHERE id = $1 AND status IN ('ready', 'active')"#,
         id,
-        last_share_at,
-        status.as_str(),
-        updated_at,
+        now_ms,
     )
     .execute(pool)
     .await
-    .map(|_| ())
+    .map(|r| r.rows_affected() > 0)
     .map_err(DbError::from)
 }
 
@@ -391,11 +410,14 @@ pub async fn find_blockparty_member_by_address(
     .map_err(DbError::from)
 }
 
-pub async fn find_blockparty_member_in_group(
-    pool: &PgPool,
+pub async fn find_blockparty_member_in_group<'e, E>(
+    executor: E,
     group_id: Uuid,
     address: &AddressId,
-) -> Result<Option<BlockpartyMemberRow>, DbError> {
+) -> Result<Option<BlockpartyMemberRow>, DbError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as!(
         BlockpartyMemberRow,
         r#"SELECT
@@ -413,7 +435,7 @@ pub async fn find_blockparty_member_in_group(
         group_id,
         address.as_str(),
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(DbError::from)
 }
@@ -470,8 +492,8 @@ pub async fn list_all_blockparty_members(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn insert_blockparty_member(
-    pool: &PgPool,
+pub async fn insert_blockparty_member<'e, E>(
+    executor: E,
     group_id: Uuid,
     address: &AddressId,
     email: &str,
@@ -479,7 +501,10 @@ pub async fn insert_blockparty_member(
     role: &str,
     confirmed_at: Option<i64>,
     created_at: i64,
-) -> Result<BlockpartyMemberRow, DbError> {
+) -> Result<BlockpartyMemberRow, DbError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as!(
         BlockpartyMemberRow,
         r#"INSERT INTO blockparty_member
@@ -504,7 +529,7 @@ pub async fn insert_blockparty_member(
         confirmed_at,
         created_at,
     )
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(DbError::from)
 }
@@ -555,17 +580,20 @@ where
     .map_err(DbError::from)
 }
 
-pub async fn delete_blockparty_member(
-    pool: &PgPool,
+pub async fn delete_blockparty_member<'e, E>(
+    executor: E,
     group_id: Uuid,
     address: &AddressId,
-) -> Result<u64, DbError> {
+) -> Result<u64, DbError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query!(
         r#"DELETE FROM blockparty_member WHERE "groupId" = $1 AND address = $2"#,
         group_id,
         address.as_str(),
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map(|r| r.rows_affected())
     .map_err(DbError::from)

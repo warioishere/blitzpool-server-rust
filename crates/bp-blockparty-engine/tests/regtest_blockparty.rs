@@ -81,7 +81,7 @@ async fn blockparty_ready_party_pays_members_and_history_is_idempotent() {
     let g = svc.get_group(group_id).await.unwrap().unwrap();
     assert_eq!(g.status, BlockpartyStatus::Confirming);
 
-    svc.confirm_as_member(group_id, &bob, Some(&bob_token))
+    svc.confirm_as_member(group_id, &bob, 4_000, Some(&bob_token))
         .await
         .expect("confirm_as_member");
     let g = svc.get_group(group_id).await.unwrap().unwrap();

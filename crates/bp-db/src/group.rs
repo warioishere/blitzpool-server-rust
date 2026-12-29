@@ -67,7 +67,23 @@ pub struct PplnsGroupRow {
     pub coinbase_tag: Option<String>,
 }
 
-pub async fn find_group(pool: &PgPool, id: Uuid) -> Result<Option<PplnsGroupRow>, DbError> {
+/// Lock the group's row until the transaction ends, so that the member count a
+/// join reads after it stays true until the join is committed.
+pub async fn lock_pplns_group(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+) -> Result<Option<PplnsGroupRow>, DbError> {
+    sqlx::query_scalar!(r#"SELECT id FROM pplns_group WHERE id = $1 FOR UPDATE"#, id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(DbError::from)?;
+    find_group(conn, id).await
+}
+
+pub async fn find_group<'e, E>(executor: E, id: Uuid) -> Result<Option<PplnsGroupRow>, DbError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as!(
         PplnsGroupRow,
         r#"SELECT
@@ -92,7 +108,7 @@ pub async fn find_group(pool: &PgPool, id: Uuid) -> Result<Option<PplnsGroupRow>
            FROM pplns_group WHERE id = $1 LIMIT 1"#,
         id
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(DbError::from)
 }

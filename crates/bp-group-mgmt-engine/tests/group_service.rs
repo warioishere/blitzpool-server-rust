@@ -966,6 +966,51 @@ async fn null_max_members_still_stops_at_the_coinbase_ceiling() {
     cleanup_group(&pool, g.group.id).await;
 }
 
+/// Adds at the same moment do not get past the ceiling together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_adds_stop_at_the_ceiling() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let svc = Arc::new(
+        GroupService::load(pool.clone(), Arc::new(TestHooks::new(None)), 3)
+            .await
+            .expect("load group service"),
+    );
+    let creator = format!("bc1qraceadd{}", Uuid::new_v4().simple());
+    bp_test_support::seed_signature_ownership(&pool, &creator).await;
+    let id = svc
+        .create_group(&format!("race-add-{}", Uuid::new_v4()), &creator)
+        .await
+        .expect("create")
+        .group
+        .id;
+    // Holding the row makes every one of them wait inside its transaction, so
+    // they overlap however fast the machine is.
+    let mut gate = pool.begin().await.expect("begin");
+    sqlx::query("SELECT id FROM pplns_group WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *gate)
+        .await
+        .expect("hold the row");
+    let mut adds = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = svc.clone();
+        let member = format!("bc1qracemem{}", Uuid::new_v4().simple());
+        adds.spawn(async move { svc.add_member_without_admin(id, &member).await });
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    gate.commit().await.expect("release the row");
+    let results = adds.join_all().await;
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        2,
+        "{results:?}"
+    );
+    assert_eq!(svc.list_members(id).await.expect("members").len(), 3);
+    cleanup_group(&pool, id).await;
+}
+
 /// A tighter operator `maxMembers` binds below the coinbase ceiling.
 #[tokio::test]
 async fn operator_max_members_still_binds_below_the_ceiling() {

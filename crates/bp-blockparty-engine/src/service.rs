@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `BlockpartyService`: group lifecycle, token-gated mutations, routing cache.
+//! Every roster or status change locks the party's row and checks the status
+//! under that lock ([`BlockpartyService::begin_edit`]).
 //! Invariant: every change to a party's `status` must also call
 //! [`BlockpartyCache::set_admin_status`], or routing drifts from the DB and
 //! refuses a confirmed party's admin (or skips its coinbase).
@@ -15,6 +17,7 @@ use bp_common::AddressId;
 use bp_db::{BlockpartyBlockHistoryRow, BlockpartyGroupRow, BlockpartyMemberRow};
 use bp_group_mgmt::token::{AdminToken, InvitationToken, TokenHash};
 use bp_group_mgmt_engine::{AddressCache as PplnsAddressCache, OpenInviteTtl};
+use tracing::error;
 use uuid::Uuid;
 
 use crate::cache::BlockpartyCache;
@@ -70,7 +73,27 @@ impl BlockpartyService {
             change_notifier: Arc::new(std::sync::OnceLock::new()),
         };
         service.rebuild_cache().await?;
+        service.warn_about_oversized_parties().await?;
         Ok(service)
+    }
+
+    /// The parties holding more members than fit, which only a lowered budget
+    /// leaves behind. Their blocks can come out overweight, so each is named.
+    async fn warn_about_oversized_parties(&self) -> Result<(), BlockpartyServiceError> {
+        for group in bp_db::list_blockparty_groups_non_dissolved(&self.payouts.pool).await? {
+            let members =
+                bp_db::list_blockparty_members_for_group(&self.payouts.pool, group.id).await?;
+            if members.len() as u64 > self.max_members {
+                error!(
+                    group_id = %group.id,
+                    members = members.len(),
+                    max_members = self.max_members,
+                    "blockparty: party has more members than its coinbase reservation fits; \
+                     bitcoin-core can reject its block — raise [blockparty].coinbase_weight_budget"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Set-once. Wire on the process hosting the API writers.
@@ -187,6 +210,41 @@ impl BlockpartyService {
         Ok(member)
     }
 
+    /// A transaction holding the party's row lock, and the party, which is
+    /// editable for as long as the transaction is open.
+    async fn begin_edit(
+        &self,
+        group_id: Uuid,
+    ) -> Result<(PartyTx, BlockpartyGroupRow), BlockpartyServiceError> {
+        let mut tx = self.begin().await?;
+        let group = bp_db::lock_blockparty_group(&mut tx, group_id)
+            .await?
+            .ok_or(BlockpartyServiceError::NotFound)?;
+        assert_editable(&group)?;
+        Ok((tx, group))
+    }
+
+    async fn begin(&self) -> Result<PartyTx, BlockpartyServiceError> {
+        Ok(self
+            .payouts
+            .pool
+            .begin()
+            .await
+            .map_err(bp_db::DbError::from)?)
+    }
+
+    /// Recompute the status and commit. The caller brings the member cache in
+    /// line and then calls [`Self::announce`], which reads from it.
+    async fn commit_with_recompute(
+        &self,
+        mut tx: PartyTx,
+        group_id: Uuid,
+    ) -> Result<Option<RecomputeOutcome>, BlockpartyServiceError> {
+        let outcome = recompute_status_in_tx(&mut tx, group_id, now_ms()).await?;
+        tx.commit().await.map_err(bp_db::DbError::from)?;
+        Ok(outcome)
+    }
+
     // ─── Lifecycle ─────────────────────────────────────────────────
 
     /// The admin token is returned in plaintext exactly once.
@@ -229,8 +287,10 @@ impl BlockpartyService {
         let now = now_ms();
         let id = Uuid::new_v4();
 
+        // Together, or a party would be left whose admin token nobody got.
+        let mut tx = self.begin().await?;
         let group = bp_db::insert_blockparty_group(
-            &self.payouts.pool,
+            &mut *tx,
             id,
             name,
             &admin_addr,
@@ -242,7 +302,7 @@ impl BlockpartyService {
 
         // Creating the party is the admin's confirmation.
         let admin_member = bp_db::insert_blockparty_member(
-            &self.payouts.pool,
+            &mut *tx,
             id,
             &admin_addr,
             &admin_email,
@@ -252,6 +312,7 @@ impl BlockpartyService {
             now,
         )
         .await?;
+        tx.commit().await.map_err(bp_db::DbError::from)?;
 
         self.cache
             .set_admin_status(&admin_addr, id, BlockpartyStatus::Draft)
@@ -345,46 +406,28 @@ impl BlockpartyService {
         if link.expires_at < now {
             return Err(BlockpartyServiceError::NotFound);
         }
-        let group = bp_db::find_blockparty_group(&self.payouts.pool, link.group_id)
-            .await?
-            .ok_or(BlockpartyServiceError::NotFound)?;
-        assert_editable(&group)?;
-
         let address = normalize_address(member_address)?;
-        if address == group.admin_address {
-            return Err(BlockpartyServiceError::AdminCannotRejoin);
-        }
-        if bp_db::find_blockparty_member_by_address(&self.payouts.pool, &address)
-            .await?
-            .is_some()
-        {
-            return Err(BlockpartyServiceError::AddressInBlockparty);
-        }
         if self.pplns_cache.get(&address).await.is_some() {
             return Err(BlockpartyServiceError::AddressInPplnsGroup);
         }
+        let email = self.verified_email(&address).await?;
 
-        let members =
-            bp_db::list_blockparty_members_for_group(&self.payouts.pool, group.id).await?;
+        let (mut tx, group) = self.begin_edit(link.group_id).await?;
+        if address == group.admin_address {
+            return Err(BlockpartyServiceError::AdminCannotRejoin);
+        }
+        let members = bp_db::list_blockparty_members_for_group(&mut *tx, group.id).await?;
         if members.len() as u64 >= self.max_members {
             return Err(BlockpartyServiceError::BlockpartyFull);
         }
 
-        let email = self.verified_email(&address).await?;
-
         match bp_db::insert_blockparty_member(
-            &self.payouts.pool,
-            group.id,
-            &address,
-            &email,
-            0,
-            "member",
-            None,
-            now,
+            &mut *tx, group.id, &address, &email, 0, "member", None, now,
         )
         .await
         {
             Ok(_) => {}
+            // The address is UNIQUE over all parties.
             Err(bp_db::DbError::Sqlx(sqlx::Error::Database(db_err)))
                 if db_err.code().as_deref() == Some("23505") =>
             {
@@ -396,7 +439,7 @@ impl BlockpartyService {
         let t = InvitationToken::generate()?;
         let hash = t.hash();
         bp_db::update_blockparty_member_confirmed(
-            &self.payouts.pool,
+            &mut *tx,
             group.id,
             &address,
             None,
@@ -405,11 +448,10 @@ impl BlockpartyService {
         )
         .await?;
 
-        if group.status == BlockpartyStatus::Draft {
-            self.leave_draft(&group, now).await?;
-        }
+        leave_draft(&mut tx, &group, now).await?;
+        let outcome = self.commit_with_recompute(tx, group.id).await?;
         self.cache.insert_member(&address, group.id).await;
-        self.recompute_status(group.id).await?;
+        self.announce(group.id, outcome).await;
 
         Ok((t.as_str().to_owned(), group.id))
     }
@@ -441,19 +483,19 @@ impl BlockpartyService {
         member_address: &str,
         token: Option<&str>,
     ) -> Result<(), BlockpartyServiceError> {
-        let group = self.require_admin_token(group_id, token).await?;
-        assert_editable(&group)?;
+        self.require_admin_token(group_id, token).await?;
         let address = normalize_address(member_address)?;
+        let (mut tx, group) = self.begin_edit(group_id).await?;
         if address == group.admin_address {
             return Err(BlockpartyServiceError::AdminCannotBeRemoved);
         }
-        let affected =
-            bp_db::delete_blockparty_member(&self.payouts.pool, group_id, &address).await?;
+        let affected = bp_db::delete_blockparty_member(&mut *tx, group_id, &address).await?;
         if affected == 0 {
             return Err(BlockpartyServiceError::NotMember);
         }
+        let outcome = self.commit_with_recompute(tx, group_id).await?;
         self.cache.remove_member(&address).await;
-        self.recompute_status(group_id).await?;
+        self.announce(group_id, outcome).await;
         Ok(())
     }
 
@@ -465,8 +507,7 @@ impl BlockpartyService {
         updates: &[(AddressId, i32)],
         token: Option<&str>,
     ) -> Result<(), BlockpartyServiceError> {
-        let group = self.require_admin_token(group_id, token).await?;
-        assert_editable(&group)?;
+        self.require_admin_token(group_id, token).await?;
 
         // No total-sum check: only the changed subset arrives here.
         for (_, p) in updates {
@@ -474,12 +515,7 @@ impl BlockpartyService {
         }
 
         let now = now_ms();
-        let mut tx = self
-            .payouts
-            .pool
-            .begin()
-            .await
-            .map_err(bp_db::DbError::from)?;
+        let (mut tx, _) = self.begin_edit(group_id).await?;
         for (addr, pct) in updates {
             let affected = sqlx::query!(
                 r#"UPDATE blockparty_member
@@ -521,36 +557,37 @@ impl BlockpartyService {
         .execute(&mut *tx)
         .await
         .map_err(|e| BlockpartyServiceError::Db(bp_db::DbError::Sqlx(e)))?;
-        tx.commit().await.map_err(bp_db::DbError::from)?;
-
-        // Drops the status back to confirming.
-        self.recompute_status(group_id).await?;
+        let outcome = self.commit_with_recompute(tx, group_id).await?;
+        self.announce(group_id, outcome).await;
         Ok(())
     }
 
     /// Re-confirmation after a splits edit reset it, authenticated by the
-    /// existing member token; mints no new token.
+    /// existing member token; mints no new token. `percent_bp` is the split
+    /// the member was shown: only that one is confirmed.
     pub async fn confirm_as_member(
         &self,
         group_id: Uuid,
         address: &AddressId,
+        percent_bp: i32,
         member_token: Option<&str>,
     ) -> Result<(), BlockpartyServiceError> {
-        let member = self
-            .require_member_token(group_id, address, member_token)
+        self.require_member_token(group_id, address, member_token)
             .await?;
+        let mut tx = self.begin().await?;
+        bp_db::lock_blockparty_group(&mut tx, group_id).await?;
+        let member = bp_db::find_blockparty_member_in_group(&mut *tx, group_id, address)
+            .await?
+            .ok_or(BlockpartyServiceError::NotMember)?;
+        if member.percent_bp != percent_bp {
+            return Err(BlockpartyServiceError::SplitChanged);
+        }
         if member.confirmed_at.is_some() {
             return Ok(()); // idempotent
         }
         let now = now_ms();
         // One TX with the status recompute: a crash between them would leave a
         // fully-confirmed party stuck in confirming, never routable.
-        let mut tx = self
-            .payouts
-            .pool
-            .begin()
-            .await
-            .map_err(bp_db::DbError::from)?;
         bp_db::update_blockparty_member_confirmed(
             &mut *tx,
             group_id,
@@ -560,11 +597,8 @@ impl BlockpartyService {
             now,
         )
         .await?;
-        let outcome = recompute_status_in_tx(&mut tx, group_id, now).await?;
-        tx.commit().await.map_err(bp_db::DbError::from)?;
-        if let Some(o) = outcome {
-            self.apply_status_side_effects(group_id, &o).await;
-        }
+        let outcome = self.commit_with_recompute(tx, group_id).await?;
+        self.announce(group_id, outcome).await;
         Ok(())
     }
 
@@ -575,7 +609,11 @@ impl BlockpartyService {
         group_id: Uuid,
         token: Option<&str>,
     ) -> Result<BlockpartyStatus, BlockpartyServiceError> {
-        let group = self.require_admin_token(group_id, token).await?;
+        self.require_admin_token(group_id, token).await?;
+        let mut tx = self.begin().await?;
+        let group = bp_db::lock_blockparty_group(&mut tx, group_id)
+            .await?
+            .ok_or(BlockpartyServiceError::NotFound)?;
         let status = group.status;
         match status {
             BlockpartyStatus::Confirming | BlockpartyStatus::Ready => return Ok(status),
@@ -584,16 +622,16 @@ impl BlockpartyService {
             }
             BlockpartyStatus::Draft => {}
         }
-        let members =
-            bp_db::list_blockparty_members_for_group(&self.payouts.pool, group_id).await?;
+        let members = bp_db::list_blockparty_members_for_group(&mut *tx, group_id).await?;
         if members.is_empty() {
             return Err(BlockpartyServiceError::NoMembers);
         }
         if !splits_are_complete(&members) {
             return Err(BlockpartyServiceError::InvalidSplitsSum);
         }
-        self.leave_draft(&group, now_ms()).await?;
-        self.recompute_status(group_id).await?;
+        leave_draft(&mut tx, &group, now_ms()).await?;
+        let outcome = self.commit_with_recompute(tx, group_id).await?;
+        self.announce(group_id, outcome).await;
         Ok(BlockpartyStatus::Confirming)
     }
 
@@ -608,45 +646,11 @@ impl BlockpartyService {
         }
     }
 
-    /// Draft to confirming, in the DB and the routing cache. Every caller
-    /// runs [`Self::recompute_status`] next, which announces the change.
-    async fn leave_draft(
-        &self,
-        group: &BlockpartyGroupRow,
-        now: i64,
-    ) -> Result<(), BlockpartyServiceError> {
-        bp_db::update_blockparty_group_status(
-            &self.payouts.pool,
-            group.id,
-            BlockpartyStatus::Confirming,
-            now,
-        )
-        .await?;
-        self.cache
-            .set_admin_status(&group.admin_address, group.id, BlockpartyStatus::Confirming)
-            .await;
-        Ok(())
-    }
-
-    /// [`recompute_status_in_tx`] in a standalone TX, then the cache update
-    /// the module invariant requires.
-    async fn recompute_status(&self, group_id: Uuid) -> Result<(), BlockpartyServiceError> {
-        let mut tx = self
-            .payouts
-            .pool
-            .begin()
-            .await
-            .map_err(bp_db::DbError::from)?;
-        let outcome = recompute_status_in_tx(&mut tx, group_id, now_ms()).await?;
-        tx.commit().await.map_err(bp_db::DbError::from)?;
-        if let Some(o) = outcome {
-            self.apply_status_side_effects(group_id, &o).await;
-        }
-        Ok(())
-    }
-
-    /// Post-commit side effects of a recompute.
-    async fn apply_status_side_effects(&self, group_id: Uuid, outcome: &RecomputeOutcome) {
+    /// Post-commit: the admin's routing cache, then the other processes.
+    async fn announce(&self, group_id: Uuid, outcome: Option<RecomputeOutcome>) {
+        let Some(outcome) = outcome else {
+            return;
+        };
         self.cache
             .set_admin_status(&outcome.admin_address, group_id, outcome.target)
             .await;
@@ -660,8 +664,12 @@ impl BlockpartyService {
         group_id: Uuid,
         token: Option<&str>,
     ) -> Result<(), BlockpartyServiceError> {
-        // `require_admin_token` refuses a dissolved party as not found.
-        let group = self.require_admin_token(group_id, token).await?;
+        self.require_admin_token(group_id, token).await?;
+        let mut tx = self.begin().await?;
+        let group = bp_db::lock_blockparty_group(&mut tx, group_id)
+            .await?
+            .filter(|g| g.status != BlockpartyStatus::Dissolved)
+            .ok_or(BlockpartyServiceError::NotFound)?;
         if matches!(group.status, BlockpartyStatus::Active) {
             if let Some(last) = group.last_share_at {
                 let now = now_ms();
@@ -675,12 +683,6 @@ impl BlockpartyService {
         // otherwise lock them out of every later party, and the
         // custom-extranonce Solo check reads the same rows.
         let now = now_ms();
-        let mut tx = self
-            .payouts
-            .pool
-            .begin()
-            .await
-            .map_err(bp_db::DbError::from)?;
         bp_db::delete_blockparty_members_for_group(&mut *tx, group_id).await?;
         bp_db::delete_blockparty_join_link(&mut *tx, group_id).await?;
         bp_db::update_blockparty_group_dissolved(&mut *tx, group_id, now, now).await?;
@@ -688,7 +690,7 @@ impl BlockpartyService {
         self.cache
             .set_admin_status(&group.admin_address, group_id, BlockpartyStatus::Dissolved)
             .await;
-        // Dissolve bypasses apply_status_side_effects.
+        // Dissolve recomputes nothing, so `announce` has no outcome to carry.
         self.notify_changed().await;
         Ok(())
     }
@@ -706,8 +708,7 @@ impl BlockpartyService {
             if t.is_empty() {
                 None
             } else {
-                let truncated = &t[..t.len().min(64)];
-                Some(truncated.to_owned())
+                Some(t[..t.floor_char_boundary(64)].to_owned())
             }
         });
         bp_db::update_blockparty_group_rental_hint(
@@ -742,8 +743,7 @@ impl BlockpartyService {
 
     // ─── Share / block hooks ───────────────────────────────────────
 
-    /// Refreshes `lastShareAt` and promotes ready to active. Only from
-    /// ready, because the status may have changed since routing.
+    /// Refreshes `lastShareAt` and promotes ready to active.
     pub async fn on_share_accepted(
         &self,
         admin_address: &AddressId,
@@ -751,36 +751,32 @@ impl BlockpartyService {
         let Some(entry) = self.cache.get_admin(admin_address).await else {
             return Ok(());
         };
-        let Some(group) = bp_db::find_blockparty_group(&self.payouts.pool, entry.group_id).await?
-        else {
-            return Ok(());
-        };
-        if group.status == BlockpartyStatus::Dissolved {
-            return Ok(());
-        }
-        let current = group.status;
-        let promote = matches!(current, BlockpartyStatus::Ready);
-        let next = if promote {
-            BlockpartyStatus::Active
-        } else {
-            current
-        };
-        let now = now_ms();
-        bp_db::update_blockparty_group_last_share_and_status(
-            &self.payouts.pool,
-            entry.group_id,
-            now,
-            next,
-            now,
-        )
-        .await?;
-        if promote {
+        let routable =
+            bp_db::activate_blockparty_group_on_share(&self.payouts.pool, entry.group_id, now_ms())
+                .await?;
+        if routable {
             self.cache
                 .set_admin_status(admin_address, entry.group_id, BlockpartyStatus::Active)
                 .await;
         }
         Ok(())
     }
+}
+
+type PartyTx = sqlx::Transaction<'static, sqlx::Postgres>;
+
+/// Draft to confirming; nothing for a party past Draft. Every caller recomputes
+/// the status next, whose side effects update the cache.
+async fn leave_draft(
+    conn: &mut sqlx::PgConnection,
+    group: &BlockpartyGroupRow,
+    now_ms: i64,
+) -> Result<(), BlockpartyServiceError> {
+    if group.status == BlockpartyStatus::Draft {
+        bp_db::update_blockparty_group_status(conn, group.id, BlockpartyStatus::Confirming, now_ms)
+            .await?;
+    }
+    Ok(())
 }
 
 // ─── Status recompute (TX-internal) ────────────────────────────────

@@ -31,6 +31,7 @@ uuid = { workspace = true }
 
 # Observability + errors.
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 bp-test-support = { workspace = true }

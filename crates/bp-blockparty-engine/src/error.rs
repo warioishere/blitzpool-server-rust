@@ -49,6 +49,9 @@ pub enum BlockpartyServiceError {
     #[error("address has neither a confirmed email nor a signature ownership proof")]
     EmailNotVerified,
 
+    #[error("the split is not the one that was shown")]
+    SplitChanged,
+
     // ── Lifecycle invariants ───────────────────────────────────────
     #[error("admin is already a member")]
     AdminCannotRejoin,
@@ -90,6 +93,7 @@ impl BlockpartyServiceError {
             Self::AddressInBlockparty => "address-in-blockparty",
             Self::AddressInPplnsGroup => "address-in-pplns-group",
             Self::EmailNotVerified => "email-not-verified",
+            Self::SplitChanged => "split-changed",
             Self::AdminCannotRejoin => "admin-cannot-rejoin",
             Self::AdminCannotBeRemoved => "admin-cannot-be-removed",
             Self::NotEditable => "not-editable",

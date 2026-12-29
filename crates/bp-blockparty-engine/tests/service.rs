@@ -87,12 +87,200 @@ async fn join_with_split(
 }
 
 async fn confirm(svc: &BlockpartyService, group_id: Uuid, member: &str, member_token: &str) {
-    svc.confirm_as_member(group_id, &addr(member), Some(member_token))
+    let shown = split_of(svc, group_id, member).await;
+    svc.confirm_as_member(group_id, &addr(member), shown, Some(member_token))
         .await
         .expect("confirm_as_member");
 }
 
+async fn split_of(svc: &BlockpartyService, group_id: Uuid, member: &str) -> i32 {
+    svc.list_members(group_id)
+        .await
+        .expect("list_members")
+        .into_iter()
+        .find(|m| m.address.as_str() == member)
+        .expect("a member")
+        .percent_bp
+}
+
+/// Admin and one joined, unconfirmed member with an even split.
+async fn party_of_two(
+    pool: &PgPool,
+    svc: &BlockpartyService,
+    name: &str,
+    admin: &str,
+    bob: &str,
+) -> (Uuid, String, String) {
+    cleanup(pool, name, admin).await;
+    let _ = sqlx::query("DELETE FROM blockparty_member WHERE address = $1")
+        .bind(bob)
+        .execute(pool)
+        .await;
+    for a in [admin, bob] {
+        bp_test_support::seed_verified_email(pool, a, "test@example.test").await;
+    }
+    let create = svc.create_group(name, admin, 5_000).await.expect("create");
+    let bob_token = join_with_split(svc, create.group.id, &create.admin_token, bob, 5_000).await;
+    (create.group.id, create.admin_token, bob_token)
+}
+
 // ─── Tests ─────────────────────────────────────────────────────────
+
+/// A member confirms the split its page shows. Changed meanwhile, it is
+/// refused and stays unconfirmed; the split now in force confirms.
+#[tokio::test]
+async fn a_confirmation_covers_only_the_split_that_was_shown() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let (name, admin, bob) = ("bp-test-stale-split", "bc1qadminstale", "bc1qbobstale");
+    let svc = svc(&pool).await;
+    let (gid, token, bob_token) = party_of_two(&pool, &svc, name, admin, bob).await;
+    svc.update_splits(gid, &[(addr(admin), 9_500), (addr(bob), 500)], Some(&token))
+        .await
+        .expect("update_splits");
+
+    let stale = svc
+        .confirm_as_member(gid, &addr(bob), 5_000, Some(&bob_token))
+        .await
+        .expect_err("the page still shows 50 %");
+    assert_eq!(stale.code(), "split-changed");
+    let g = svc.get_group(gid).await.unwrap().unwrap();
+    assert_eq!(g.status, BlockpartyStatus::Confirming);
+
+    svc.confirm_as_member(gid, &addr(bob), 500, Some(&bob_token))
+        .await
+        .expect("the split in force");
+    let g = svc.get_group(gid).await.unwrap().unwrap();
+    assert_eq!(g.status, BlockpartyStatus::Ready);
+    cleanup(&pool, name, admin).await;
+}
+
+/// The last confirmation and a splits edit at the same moment: whichever
+/// wins, a routable party never holds a member who did not confirm.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_confirmation_racing_a_splits_edit_never_leaves_a_ready_party_unconfirmed() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let (name, admin, bob) = ("bp-test-race-edit", "bc1qadminraceedit", "bc1qbobraceedit");
+    let svc = svc(&pool).await;
+    for round in 0..40 {
+        let (gid, token, bob_token) = party_of_two(&pool, &svc, name, admin, bob).await;
+        let (bob_addr, edit) = (addr(bob), [(addr(admin), 9_000), (addr(bob), 500)]);
+        let _ = tokio::join!(
+            svc.confirm_as_member(gid, &bob_addr, 5_000, Some(&bob_token)),
+            svc.update_splits(gid, &edit, Some(&token)),
+        );
+        let g = svc.get_group(gid).await.unwrap().unwrap();
+        let members = svc.list_members(gid).await.unwrap();
+        if g.status == BlockpartyStatus::Ready {
+            assert!(
+                members.iter().all(|m| m.confirmed_at.is_some()),
+                "round {round}: {members:?}"
+            );
+            assert_eq!(members.iter().map(|m| m.percent_bp).sum::<i32>(), 10_000);
+        }
+    }
+    cleanup(&pool, name, admin).await;
+}
+
+/// Joins at the same moment do not get past the ceiling together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_joins_stop_at_the_ceiling() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let (name, admin) = ("bp-test-race-join", "bc1qadminracejoin");
+    cleanup(&pool, name, admin).await;
+    bp_test_support::seed_verified_email(&pool, admin, "test@example.test").await;
+    let svc = std::sync::Arc::new(svc_with_ceiling(&pool, 3).await);
+    let create = svc.create_group(name, admin, 5_000).await.expect("create");
+    let link = svc
+        .create_join_link(
+            create.group.id,
+            OpenInviteTtl::SevenDays,
+            Some(&create.admin_token),
+        )
+        .await
+        .expect("create_join_link");
+    let members: Vec<String> = (0..8).map(|i| format!("bc1qracejoiner{i}")).collect();
+    for member in &members {
+        let _ = sqlx::query("DELETE FROM blockparty_member WHERE address = $1")
+            .bind(member)
+            .execute(&pool)
+            .await;
+        bp_test_support::seed_verified_email(&pool, member, "test@example.test").await;
+    }
+    // Holding the row makes every one of them wait inside its transaction, so
+    // they overlap however fast the machine is.
+    let mut gate = pool.begin().await.expect("begin");
+    sqlx::query("SELECT id FROM blockparty_group WHERE id = $1 FOR UPDATE")
+        .bind(create.group.id)
+        .execute(&mut *gate)
+        .await
+        .expect("hold the row");
+    let mut joins = tokio::task::JoinSet::new();
+    for member in members {
+        let (svc, link) = (svc.clone(), link.clone());
+        joins.spawn(async move { svc.join_via_link(&link, &member).await });
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    gate.commit().await.expect("release the row");
+    let results = joins.join_all().await;
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        2,
+        "{results:?}"
+    );
+    assert!(results
+        .iter()
+        .filter_map(|r| r.as_ref().err())
+        .all(|e| matches!(e, BlockpartyServiceError::BlockpartyFull)));
+    assert_eq!(svc.list_members(create.group.id).await.unwrap().len(), 3);
+    cleanup(&pool, name, admin).await;
+}
+
+/// A share still in flight when another process dissolved the party.
+#[tokio::test]
+async fn a_late_share_does_not_revive_a_dissolved_party() {
+    let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
+        return;
+    };
+    let (name, admin, bob) = (
+        "bp-test-late-share",
+        "bc1qadminlateshare",
+        "bc1qboblateshare",
+    );
+    let api = svc(&pool).await;
+    let (gid, token, bob_token) = party_of_two(&pool, &api, name, admin, bob).await;
+    confirm(&api, gid, bob, &bob_token).await;
+    let payout = svc(&pool).await;
+    assert_eq!(
+        payout.routable_group_id_for_admin(&addr(admin)).await,
+        Some(gid),
+        "precondition: the share's process knows the party as ready"
+    );
+
+    api.dissolve_group(gid, Some(&token))
+        .await
+        .expect("dissolve");
+    payout
+        .on_share_accepted(&addr(admin))
+        .await
+        .expect("late share");
+    let g = api.get_group(gid).await.unwrap().unwrap();
+    assert_eq!(g.status, BlockpartyStatus::Dissolved);
+    assert!(g.last_share_at.is_none());
+    // The write alone, as a share that read the party before the dissolve.
+    let written = bp_db::activate_blockparty_group_on_share(&pool, gid, 1)
+        .await
+        .expect("late write");
+    assert!(!written);
+    let g = api.get_group(gid).await.unwrap().unwrap();
+    assert_eq!(g.status, BlockpartyStatus::Dissolved);
+    cleanup(&pool, name, admin).await;
+}
 
 #[tokio::test]
 async fn create_group_seeds_draft_and_routing_cache() {
@@ -956,9 +1144,7 @@ async fn a_party_turns_ready_only_with_complete_splits() {
         .await
         .expect("create_join_link");
     let (carol_token, _) = svc.join_via_link(&link, carol).await.expect("join");
-    svc.confirm_as_member(gid, &addr(carol), Some(&carol_token))
-        .await
-        .expect("confirm");
+    confirm(&svc, gid, carol, &carol_token).await;
     let g = svc.get_group(gid).await.unwrap().unwrap();
     assert_eq!(
         g.status,
@@ -969,9 +1155,7 @@ async fn a_party_turns_ready_only_with_complete_splits() {
     svc.update_splits(gid, &[(addr(carol), 5_000)], token)
         .await
         .expect("update_splits");
-    svc.confirm_as_member(gid, &addr(carol), Some(&carol_token))
-        .await
-        .expect("re-confirm");
+    confirm(&svc, gid, carol, &carol_token).await;
     let g = svc.get_group(gid).await.unwrap().unwrap();
     assert_eq!(
         g.status,
@@ -1017,9 +1201,7 @@ async fn a_joined_member_without_a_split_keeps_the_party_confirming() {
         .await
         .expect("create_join_link");
     let (dave_token, _) = svc.join_via_link(&link, dave).await.expect("join");
-    svc.confirm_as_member(gid, &addr(dave), Some(&dave_token))
-        .await
-        .expect("confirm");
+    confirm(&svc, gid, dave, &dave_token).await;
     let g = svc.get_group(gid).await.unwrap().unwrap();
     assert_eq!(
         g.status,
@@ -1070,6 +1252,14 @@ async fn update_rental_hint_sets_cleans_and_clears() {
         .await
         .expect("truncate hint");
     assert_eq!(stored.as_deref().map(str::len), Some(64));
+
+    // A character across the 64-byte cut goes as a whole.
+    let long = format!("{}ü", "x".repeat(63));
+    let stored = svc
+        .update_rental_hint(gid, Some(&long), Some(tok))
+        .await
+        .expect("truncate hint");
+    assert_eq!(stored, Some("x".repeat(63)));
 
     // Whitespace-only hint is stored as None.
     let stored = svc

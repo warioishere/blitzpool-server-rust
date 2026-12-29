@@ -333,15 +333,13 @@ impl GroupService {
         // lower of the operator's `maxMembers` and the coinbase ceiling wins;
         // past the latter the blockspace cut drops members and they earn
         // nothing.
-        let max_members = self.effective_member_cap(
-            bp_db::find_group(&self.pool, group_id)
-                .await?
-                .and_then(|g| g.max_members),
-        );
-
         let now = now_ms();
         let mut tx = self.pool.begin().await.map_err(bp_db::DbError::from)?;
-        // Not locked: two adds at the last free seat can both pass.
+        let group = bp_db::lock_pplns_group(&mut tx, group_id)
+            .await?
+            .filter(|g| g.dissolved_at.is_none())
+            .ok_or(GroupServiceError::NotFound)?;
+        let max_members = self.effective_member_cap(group.max_members);
         let current = bp_db::count_pplns_group_members_for_group(&mut *tx, group_id).await?;
         if current >= max_members {
             return Err(GroupServiceError::GroupFull); // tx rolls back on drop
@@ -531,6 +529,9 @@ impl GroupService {
         self.require_admin_token(group_id, token).await?;
         let now = now_ms();
         let mut tx = self.pool.begin().await.map_err(bp_db::DbError::from)?;
+        // First the lock, so that a join under way is either deleted with the
+        // others or refused.
+        bp_db::lock_pplns_group(&mut tx, group_id).await?;
         bp_db::delete_pplns_group_members_for_group(&mut *tx, group_id).await?;
         bp_db::update_pplns_group_dissolved(&mut *tx, group_id, now).await?;
         tx.commit().await.map_err(bp_db::DbError::from)?;

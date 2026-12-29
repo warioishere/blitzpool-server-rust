@@ -783,15 +783,29 @@ async fn transition_confirming(
 
 // ─── Member-token gated ────────────────────────────────────────────
 
+/// The split the member was shown. The admin can change it while the page is
+/// open; the confirmation is refused then instead of covering the new one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconfirmBody {
+    percent_bp: i32,
+}
+
 async fn reconfirm_member(
     State(state): State<SharedState>,
     Path((id, address)): Path<(Uuid, String)>,
     headers: HeaderMap,
+    Json(body): Json<ReconfirmBody>,
 ) -> Result<Json<&'static Ok>, ApiError> {
     let svc = require_blockparty(&state)?;
     let addr = normalize(&address)?;
-    svc.confirm_as_member(id, &addr, member_token(&headers).as_deref())
-        .await?;
+    svc.confirm_as_member(
+        id,
+        &addr,
+        body.percent_bp,
+        member_token(&headers).as_deref(),
+    )
+    .await?;
     Ok(Json(&OK))
 }
 
