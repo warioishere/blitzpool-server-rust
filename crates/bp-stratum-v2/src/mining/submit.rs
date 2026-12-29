@@ -7,8 +7,9 @@
 
 use bp_jobs_lifecycle::JobClassification;
 use bp_mining_job::{
-    assemble_witness_coinbase, build_block_header, meets_network_target, merkle_root_from_coinbase,
-    ntime_in_window, rolls_only_general_purpose_bits, MAX_FUTURE_BLOCK_TIME,
+    assemble_witness_coinbase, build_block_header, latest_block_time, meets_network_target,
+    merkle_root_from_coinbase, ntime_in_window, rolls_only_general_purpose_bits,
+    MAX_FUTURE_BLOCK_TIME,
 };
 use bp_share::{calculate_difficulty, sha256d_from_parts, Difficulty, Target};
 use smallvec::SmallVec;
@@ -223,6 +224,10 @@ struct PinnedHeader<'a> {
     /// template.
     n_bits: u32,
     min_ntime: u32,
+    /// Set on a custom job, whose `min_ntime` the client chose up to
+    /// `MAX_FUTURE_BLOCK_TIME` ahead of the clock: the latest nTime a block may
+    /// carry now. A pool job's `min_ntime` is the node's own clock reading.
+    latest_ntime: Option<u32>,
     version: u32,
 }
 
@@ -250,13 +255,11 @@ fn judge_header(
     job_target: Target,
     on_below_target: impl FnOnce(&[u8; 80], &bp_share::ShareValidation),
 ) -> Result<JudgedHeader, ShareValidation> {
-    if !ntime_in_window(submitted.ntime, pinned.min_ntime) {
-        return Err(reject_ntime(
-            submitted.channel_id,
-            submitted.job_id,
-            submitted.ntime,
-            pinned.min_ntime,
-        ));
+    let too_new = pinned
+        .latest_ntime
+        .is_some_and(|latest| submitted.ntime > latest);
+    if too_new || !ntime_in_window(submitted.ntime, pinned.min_ntime) {
+        return Err(reject_ntime(&submitted, &pinned));
     }
 
     if !rolls_only_general_purpose_bits(submitted.version, pinned.version) {
@@ -337,6 +340,7 @@ pub fn validate_submit_standard(
             prev_hash: &job_ctx.prev_hash,
             n_bits: job_ctx.n_bits,
             min_ntime: job_ctx.ntime_start,
+            latest_ntime: None,
             version: job_ctx.version,
         },
         stored_merkle_root,
@@ -465,6 +469,10 @@ pub fn validate_submit_extended(
             prev_hash: &ext_job.prev_hash,
             n_bits: ext_job.n_bits,
             min_ntime: ext_job.min_ntime,
+            latest_ntime: ext_job
+                .template_id
+                .is_none()
+                .then(|| latest_block_time(now_ms)),
             version: ext_job.version,
         },
         &merkle_root,
@@ -523,13 +531,15 @@ pub fn validate_submit_extended(
     }))
 }
 
-fn reject_ntime(channel_id: u32, job_id: u32, ntime: u32, ntime_start: u32) -> ShareValidation {
+fn reject_ntime(submitted: &SubmittedHeader, pinned: &PinnedHeader<'_>) -> ShareValidation {
     tracing::warn!(
-        channel_id,
-        job_id,
-        ntime,
-        ntime_start,
-        "❌ Share rejected: invalid-share (ntime outside [{ntime_start}, {ntime_start} + {}])",
+        channel_id = submitted.channel_id,
+        job_id = submitted.job_id,
+        ntime = submitted.ntime,
+        ntime_start = pinned.min_ntime,
+        latest_ntime = pinned.latest_ntime,
+        "❌ Share rejected: invalid-share (ntime outside [ntime_start, ntime_start + {}] or \
+         past latest_ntime)",
         MAX_FUTURE_BLOCK_TIME
     );
     ShareValidation::Rejected(RejectReason::NtimeOutOfRange.into())
@@ -608,7 +618,7 @@ mod tests {
             extranonce_prefix: [0u8; 4],
             difficulty: Difficulty(1.0 / 4_294_967_296.0),
             coinbase_tx_value_remaining: 5_000_000_000,
-            template_id: None,
+            template_id: Some(1),
             jdp_claims_the_block: false,
             created_at: 0,
             retired_at: None,
@@ -1261,6 +1271,38 @@ mod tests {
                 (ShareValidation::Rejected(r), false) => {
                     assert_eq!(r.reason, RejectReason::NtimeOutOfRange);
                     assert_eq!(r.wire_code, "invalid-share");
+                }
+                (other, _) => panic!("ntime {ntime:#x}: unexpected {other:?}"),
+            }
+        }
+    }
+
+    /// A custom job may start `MAX_FUTURE_BLOCK_TIME` ahead of the clock; its
+    /// shares still end where Bitcoin Core refuses the block as too new. A
+    /// pool job with the same start is held to its own window alone.
+    #[test]
+    fn a_custom_jobs_shares_end_at_the_clocks_future_limit() {
+        let mut custom = ext_job([0xCC; 32], 0x1d00_ffff);
+        custom.template_id = None;
+        let mut pool = custom.clone();
+        pool.template_id = Some(1);
+        let now = custom.min_ntime - MAX_FUTURE_BLOCK_TIME + 60;
+        let latest = now + MAX_FUTURE_BLOCK_TIME;
+        for (job, ntime, accepted) in [
+            (&custom, latest, true),
+            (&custom, latest + 1, false),
+            (&pool, latest + 1, true),
+        ] {
+            let sub = SubmitSharesExtendedInput {
+                ntime,
+                ..ext_submission()
+            };
+            let now_ms = u64::from(now) * 1_000;
+            let out = validate_ext(&mut ext_channel(), &sub, job, easy_diff(), now_ms, false);
+            match (out, accepted) {
+                (ShareValidation::Accepted(_), true) => {}
+                (ShareValidation::Rejected(r), false) => {
+                    assert_eq!(r.reason, RejectReason::NtimeOutOfRange);
                 }
                 (other, _) => panic!("ntime {ntime:#x}: unexpected {other:?}"),
             }

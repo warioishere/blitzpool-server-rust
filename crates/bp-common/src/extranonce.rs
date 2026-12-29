@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Pool-wide unique 4-byte extranonce prefixes: top byte = worker, counter from 1 (some firmware
-//! reads all-zero as "no prefix"). One shared instance per protocol, since PPLNS miners hash one
+//! Pool-wide unique 4-byte extranonce prefixes: top byte = worker, below it a counter that skips 0
+//! (some firmware reads all-zero as "no prefix"). One shared instance per protocol, since PPLNS miners hash one
 //! coinbase and the prefix is their only work partitioner. Workers 2..=255 stay unowned for
 //! hand-administered prefixes; 8 slot bytes remain because Braiins needs `extranonce2_size >= 7`.
 
@@ -43,6 +43,15 @@ pub(crate) struct ExtranonceAllocator {
     used: HashSet<u32>,
 }
 
+/// Where a process starts counting, in `1..=PARTITION_MAX`. Accepted shares are
+/// remembered in memory only, so after a restart a miner given its earlier
+/// prefix on the same tip could have them credited again.
+fn random_start() -> u32 {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    1 + u32::from_be_bytes(bytes) % PARTITION_MAX
+}
+
 impl ExtranonceAllocator {
     /// # Panics
     /// When `worker_id` does not fit the top byte (> 255).
@@ -54,7 +63,7 @@ impl ExtranonceAllocator {
         Self {
             worker_offset: worker_id << WORKER_SHIFT,
             max_prefix: PARTITION_MAX,
-            next_prefix: 1,
+            next_prefix: random_start(),
             allocated: HashMap::new(),
             used: HashSet::new(),
         }
@@ -184,18 +193,6 @@ mod tests {
         assert_eq!(p1a, p1b);
     }
 
-    /// Releasing a prefix returns it to the pool for reuse.
-    #[test]
-    fn releases_prefix_and_allows_reuse() {
-        let mut mgr = ExtranonceAllocator::new_default_on_worker(SV2_WORKER_ID);
-        let _p1 = mgr.allocate(1).unwrap();
-        assert_eq!(mgr.allocated_count(), 1);
-        mgr.release(1);
-        assert_eq!(mgr.allocated_count(), 0);
-        mgr.allocate(10).unwrap();
-        assert_eq!(mgr.allocated_count(), 1);
-    }
-
     /// Releasing an unknown channel key is a no-op.
     #[test]
     fn release_is_idempotent_for_unknown_channels() {
@@ -216,17 +213,6 @@ mod tests {
         assert_eq!(mgr.allocated_count(), 1000);
     }
 
-    /// A released prefix slot is handed out again on the next allocation.
-    #[test]
-    fn reuses_released_prefix_slot() {
-        let mut mgr = ExtranonceAllocator::new_default_on_worker(SV2_WORKER_ID);
-        let _p1 = mgr.allocate(1).unwrap();
-        let _p2 = mgr.allocate(2).unwrap();
-        mgr.release(1);
-        mgr.allocate(3).unwrap();
-        assert_eq!(mgr.allocated_count(), 2);
-    }
-
     /// allocated_count tracks live allocations across allocate/release.
     #[test]
     fn tracks_allocated_count_correctly() {
@@ -244,24 +230,33 @@ mod tests {
 
     // ── Encoding and exhaustion ─────────────────────────────────────
 
-    /// The first prefix is 1, big-endian.
-    #[test]
-    fn first_allocation_is_one_big_endian() {
-        let mut mgr = ExtranonceAllocator::new_default_on_worker(SV2_WORKER_ID);
-        let p = mgr.allocate(7).unwrap();
-        assert_eq!(p, [0x00, 0x00, 0x00, 0x01]);
-    }
-
     /// An exhausted partition returns `Exhausted` instead of looping; a release makes room.
     #[test]
     fn exhausted_partition_reports_exhausted() {
         let mut mgr = ExtranonceAllocator::new_default_on_worker(SV1_WORKER_ID);
         mgr.max_prefix = 2;
+        mgr.next_prefix = 1;
         assert_eq!(mgr.allocate(1), Ok([0x01, 0x00, 0x00, 0x01]));
         assert_eq!(mgr.allocate(2), Ok([0x01, 0x00, 0x00, 0x02]));
         assert_eq!(mgr.allocate(3), Err(ExtranonceError::Exhausted));
         mgr.release(1);
         assert_eq!(mgr.allocate(3), Ok([0x01, 0x00, 0x00, 0x01]));
+    }
+
+    /// Two processes do not hand out the same prefixes in the same order, and
+    /// the counter wraps inside its partition without ever giving out zero.
+    #[test]
+    fn each_process_starts_counting_somewhere_else() {
+        let starts: HashSet<u32> = (0..64)
+            .map(|_| ExtranonceAllocator::new_default_on_worker(SV2_WORKER_ID).next_prefix)
+            .collect();
+        assert!(starts.len() > 32, "64 starts gave {}", starts.len());
+        assert!(starts.iter().all(|s| (1..=PARTITION_MAX).contains(s)));
+
+        let mut mgr = ExtranonceAllocator::new_default_on_worker(SV1_WORKER_ID);
+        mgr.next_prefix = PARTITION_MAX;
+        assert_eq!(mgr.allocate(1), Ok([0x01, 0xFF, 0xFF, 0xFF]));
+        assert_eq!(mgr.allocate(2), Ok([0x01, 0x00, 0x00, 0x01]));
     }
 
     // ── Worker-partition invariants (SV1 / SV2 disjointness) ─────────
@@ -287,10 +282,11 @@ mod tests {
         );
     }
 
-    /// First allocation on worker 1 is `0x01000001` big-endian.
+    /// The counter's first value on worker 1 is `0x01000001` big-endian.
     #[test]
     fn worker_one_first_allocation_big_endian() {
         let mut mgr = ExtranonceAllocator::new_default_on_worker(1);
+        mgr.next_prefix = 1;
         let p = mgr.allocate(1).unwrap();
         assert_eq!(p, [0x01, 0x00, 0x00, 0x01]);
     }
@@ -299,6 +295,7 @@ mod tests {
     #[test]
     fn worker_255_is_the_last_partition() {
         let mut mgr = ExtranonceAllocator::new_default_on_worker(255);
+        mgr.next_prefix = 1;
         assert_eq!(mgr.allocate(1), Ok([0xFF, 0x00, 0x00, 0x01]));
         assert!(
             std::panic::catch_unwind(|| ExtranonceAllocator::new_default_on_worker(256)).is_err()

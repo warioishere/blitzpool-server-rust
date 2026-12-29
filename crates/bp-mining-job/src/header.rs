@@ -26,6 +26,14 @@ pub fn ntime_in_window(ntime: u32, ntime_start: u32) -> bool {
     ntime >= ntime_start && ntime <= ntime_start.saturating_add(MAX_FUTURE_BLOCK_TIME)
 }
 
+/// The latest nTime Bitcoin Core accepts in a block at `now_ms`; past it the
+/// block is `time-too-new`.
+pub fn latest_block_time(now_ms: u64) -> u32 {
+    u32::try_from(now_ms / 1_000)
+        .unwrap_or(u32::MAX)
+        .saturating_add(MAX_FUTURE_BLOCK_TIME)
+}
+
 /// Assemble the 80-byte header, byte-identical to `consensus_encode`.
 /// `version` is used verbatim with no mask parameter: SV1 applies BIP-310's
 /// `(job & ~mask) | (bits & mask)` before calling, and SV2 already submits

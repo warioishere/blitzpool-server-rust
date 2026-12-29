@@ -13,7 +13,7 @@ use bp_common::{AddressId, StreamKind};
 use bp_jobs_lifecycle::LifecycleConfig;
 use bp_mining_job::{
     merkle_root_from_coinbase, MiningJob, MiningJobCache, MiningJobError, PayoutEntry,
-    TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN, MAX_FUTURE_BLOCK_TIME,
+    TdpCoinbaseTemplate, EXTRANONCE_SLOT_LEN,
 };
 use bp_share::{
     clamp_difficulty_to_max_target, difficulty_to_target, hash_rate_to_difficulty, sha256d,
@@ -155,7 +155,7 @@ pub const ERR_WORK_SELECTION_NOT_DECLARED: &str = "work-selection-not-declared";
 
 /// `invalid-ntime-start` — a custom job's `ntime_start` (`min_ntime` here) is
 /// not a consensus-valid nTime for the block after its `prev_hash`: not above
-/// that block's median time past, or more than [`MAX_FUTURE_BLOCK_TIME`]
+/// that block's median time past, or more than [`bp_mining_job::MAX_FUTURE_BLOCK_TIME`]
 /// ahead of the pool's clock. SV2 Mining/SetCustomMiningJob makes the check a
 /// MUST; the job's share window is anchored on this value.
 pub const ERR_INVALID_NTIME_START: &str = "invalid-ntime-start";
@@ -2031,8 +2031,7 @@ pub fn handle_set_custom_mining_job<C: Clock>(
         );
         return reject(ERR_STALE_CHAIN_TIP);
     };
-    let now_secs = u32::try_from(now_ms / 1_000).unwrap_or(u32::MAX);
-    let latest = now_secs.saturating_add(MAX_FUTURE_BLOCK_TIME);
+    let latest = bp_mining_job::latest_block_time(now_ms);
     if input.min_ntime <= median_time_past || input.min_ntime > latest {
         tracing::warn!(
             channel_id = input.channel_id,
@@ -3232,7 +3231,7 @@ pub(crate) mod tests {
             min_ntime: 0x6500_0000,
             difficulty: easy,
             coinbase_tx_value_remaining: 5_000_000_000,
-            template_id: None,
+            template_id: Some(1),
             jdp_claims_the_block: false,
             created_at: 0,
             retired_at: None,
@@ -3287,7 +3286,7 @@ pub(crate) mod tests {
                 min_ntime: 0x6500_0000,
                 difficulty: Difficulty(1.0 / 4_294_967_296.0),
                 coinbase_tx_value_remaining: 5_000_000_000,
-                template_id: None,
+                template_id: Some(1),
                 created_at: 0,
                 retired_at: None,
                 jdp_claims_the_block: false,
@@ -4687,7 +4686,7 @@ pub(crate) mod tests {
         let outputs = [txout(312_500_000, designated_script(REGTEST_ADDR))];
         let mtp: u32 = 0x6500_0000;
         let now_secs: u32 = 0x6500_0100;
-        let latest = now_secs + MAX_FUTURE_BLOCK_TIME;
+        let latest = now_secs + bp_mining_job::MAX_FUTURE_BLOCK_TIME;
         for (ntime_start, accept) in [
             (mtp - 1, false),
             (mtp, false),
