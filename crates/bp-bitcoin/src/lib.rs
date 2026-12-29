@@ -2,7 +2,7 @@
 
 //! Auxiliary Bitcoin Core JSON-RPC client for read-only metadata RPCs.
 //! Templates, tip tracking and block submission go through IPC: TDP for
-//! pool-built blocks, the JDP validation engine for JDP-declared ones.
+//! pool-built blocks, the job-declaration IPC for JDP-declared ones.
 
 mod client;
 mod config;

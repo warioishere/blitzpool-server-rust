@@ -15,10 +15,7 @@ use bp_config::{AppConfig, BitcoinRpcConfig, DatabaseConfig, RedisConfig, Role, 
 use bp_db::{Db, DbConfig};
 use bp_geoip::{GeoIpService, ReqwestGeoIpClient};
 use bp_metrics::{MetricsService, MetricsServiceHandle, PrometheusConfig};
-use bp_template_distribution::{
-    BitcoinCoreVersion, TdpCoinbaseConstraints, TdpConfig as TdpSpawnConfig, TdpHandle,
-    DEFAULT_BITCOIN_CORE_VERSION,
-};
+use bp_template_distribution::{TdpCoinbaseConstraints, TdpConfig as TdpSpawnConfig, TdpHandle};
 use redis::aio::ConnectionManager;
 use thiserror::Error;
 use tracing::{info, warn};
@@ -81,17 +78,9 @@ pub(crate) enum BootError {
     /// bitcoin-core unreachable, wrong RPC credentials or a closed port.
     #[error("bitcoin rpc liveness ping failed: {0}")]
     BitcoinRpcLiveness(bp_bitcoin::RpcError),
-    /// The node answers but runs another release than `[tdp]
-    /// bitcoin_core_version` names, so the IPC schema would not match it.
-    #[error(
-        "the node runs Bitcoin Core {node} ({subversion}) but the pool speaks the v{configured} \
-         IPC schema"
-    )]
-    BitcoinCoreVersionMismatch {
-        configured: u8,
-        node: String,
-        subversion: String,
-    },
+    /// The node answers but runs a release outside [`SUPPORTED_BITCOIN_CORE`].
+    #[error("the node runs Bitcoin Core {node} ({subversion}), which the pool does not support")]
+    UnsupportedBitcoinCore { node: String, subversion: String },
 }
 
 /// Boot-time flags that override the strict defaults (staging only).
@@ -128,7 +117,7 @@ pub(crate) async fn boot(
         (None, HashMap::new(), None)
     } else {
         if let Some(info) = &node_info {
-            check_node_release(info, bitcoin_core_version(&cfg.tdp))?;
+            check_node_release(info)?;
         }
         // Default stream: sized for the PPLNS budget (or
         // DEFAULT_COINBASE_WEIGHT_BUDGET when no PPLNS). Serves PPLNS
@@ -324,25 +313,18 @@ async fn spawn_bitcoin_rpc(
 
 // ─── Bitcoin Core release ─────────────────────────────────────────
 
-/// The IPC schema every IPC client of this process speaks: the TDP streams
-/// and the JDP validation engine. All of them reach the node `[tdp]` names.
-pub(crate) fn bitcoin_core_version(cfg: &TdpConfig) -> BitcoinCoreVersion {
-    match cfg.bitcoin_core_version {
-        None => DEFAULT_BITCOIN_CORE_VERSION,
-        Some(bp_config::BitcoinCoreVersion::V31) => BitcoinCoreVersion::V31X,
-        Some(bp_config::BitcoinCoreVersion::V32) => BitcoinCoreVersion::V32X,
-    }
-}
+/// The Bitcoin Core majors the pool runs against; the regtests cover 32.
+/// `bitcoin_core_sv2` would also accept a v30 node.
+const SUPPORTED_BITCOIN_CORE: std::ops::RangeInclusive<u64> = 31..=32;
 
-/// Refuses a node whose release is not the one the IPC schema is built for.
-/// `getnetworkinfo` encodes 32.1.0 as `320100`.
-fn check_node_release(info: &NetworkInfo, version: BitcoinCoreVersion) -> Result<(), BootError> {
+/// Refuses a node outside [`SUPPORTED_BITCOIN_CORE`]. `getnetworkinfo` encodes
+/// 32.1.0 as `320100`.
+fn check_node_release(info: &NetworkInfo) -> Result<(), BootError> {
     let node_major = info.version / 10_000;
-    if node_major == u64::from(version.as_major()) {
+    if SUPPORTED_BITCOIN_CORE.contains(&node_major) {
         return Ok(());
     }
-    Err(BootError::BitcoinCoreVersionMismatch {
-        configured: version.as_major(),
+    Err(BootError::UnsupportedBitcoinCore {
         node: format!("{}.{}", node_major, info.version / 100 % 100),
         subversion: info.subversion.clone(),
     })
@@ -378,8 +360,7 @@ fn spawn_tdp_stream(
     constraints: TdpCoinbaseConstraints,
     label: &str,
 ) -> Result<TdpHandle, BootError> {
-    let mut spawn_cfg =
-        TdpSpawnConfig::new(&cfg.socket_path).with_bitcoin_core_version(bitcoin_core_version(cfg));
+    let mut spawn_cfg = TdpSpawnConfig::new(&cfg.socket_path);
     if let Some(fee) = cfg.fee_threshold_sats {
         spawn_cfg = spawn_cfg.with_fee_threshold(fee);
     }
@@ -393,7 +374,6 @@ fn spawn_tdp_stream(
     info!(
         stream = label,
         socket = %cfg.socket_path.display(),
-        bitcoin_core_version = bitcoin_core_version(cfg).as_major(),
         coinbase_max_additional_size = constraints.max_additional_size,
         coinbase_max_additional_sigops = constraints.max_additional_sigops,
         "tdp: spawning worker"
@@ -615,51 +595,15 @@ mod tests {
     }
 
     #[test]
-    fn the_configured_release_picks_the_ipc_schema_and_unset_means_v32() {
-        let tdp = |version: Option<bp_config::BitcoinCoreVersion>| TdpConfig {
-            socket_path: "/x.sock".into(),
-            bitcoin_core_version: version,
-            fee_threshold_sats: None,
-            min_interval_secs: None,
-            broadcast_capacity: None,
-            staleness_threshold_secs: 120,
-        };
-        assert_eq!(bitcoin_core_version(&tdp(None)), BitcoinCoreVersion::V32X);
-        for (configured, schema) in [
-            (bp_config::BitcoinCoreVersion::V31, BitcoinCoreVersion::V31X),
-            (bp_config::BitcoinCoreVersion::V32, BitcoinCoreVersion::V32X),
-        ] {
-            assert_eq!(bitcoin_core_version(&tdp(Some(configured))), schema);
+    fn boot_accepts_the_supported_node_releases_and_refuses_others() {
+        for (version, subversion) in [(310000, "/Satoshi:31.0.0/"), (320100, "/Satoshi:32.1.0/")] {
+            assert!(check_node_release(&node_info(version, subversion)).is_ok());
         }
-    }
-
-    #[test]
-    fn boot_accepts_a_node_of_the_configured_release_and_refuses_another() {
-        assert!(check_node_release(
-            &node_info(320100, "/Satoshi:32.1.0/"),
-            BitcoinCoreVersion::V32X
-        )
-        .is_ok());
-        assert!(check_node_release(
-            &node_info(310000, "/Satoshi:31.0.0/"),
-            BitcoinCoreVersion::V31X
-        )
-        .is_ok());
-        match check_node_release(
-            &node_info(310000, "/Satoshi:31.0.0/"),
-            BitcoinCoreVersion::V32X,
-        ) {
-            Err(BootError::BitcoinCoreVersionMismatch {
-                configured,
-                node,
-                subversion,
-            }) => {
-                assert_eq!(
-                    (configured, node.as_str(), subversion.as_str()),
-                    (32, "31.0", "/Satoshi:31.0.0/")
-                );
+        for (version, release) in [(300200, "30.2"), (330000, "33.0")] {
+            match check_node_release(&node_info(version, "/Satoshi:x/")) {
+                Err(BootError::UnsupportedBitcoinCore { node, .. }) => assert_eq!(node, release),
+                other => panic!("Bitcoin Core {release} must refuse boot, got {other:?}"),
             }
-            other => panic!("a v31 node under the v32 schema must refuse boot, got {other:?}"),
         }
     }
 }

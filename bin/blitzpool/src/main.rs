@@ -36,6 +36,7 @@ mod group_service;
 mod hooks;
 mod jdp;
 mod jdp_hooks;
+mod job_validator;
 mod join_request_notify;
 mod listeners;
 mod live_sessions;
@@ -1557,11 +1558,8 @@ fn print_boot_error_help(err: &BootError) {
                  started (not in IBD)."
             );
         }
-        BootError::BitcoinCoreVersionMismatch { node, .. } => {
-            eprintln!(
-                "hint: set `[tdp] bitcoin_core_version` to the node's major release \
-                 (31 or 32; unset means 32). The node reports {node}."
-            );
+        BootError::UnsupportedBitcoinCore { .. } => {
+            eprintln!("hint: run the pool against Bitcoin Core 31 or 32.");
         }
         BootError::Tdp(_) => {
             eprintln!(

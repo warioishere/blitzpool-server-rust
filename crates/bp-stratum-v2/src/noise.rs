@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Noise-XK wiring over [`stratum_apps::network_helpers::accept_noise_connection`],
-//! which owns the handshake and framing. This module holds the pool's authority
+//! Noise wiring over [`NoiseTcpStream::accept`], which owns the handshake and
+//! framing. This module holds the pool's authority
 //! keys and issues each connection a fresh cert valid for [`DEFAULT_CERT_VALIDITY`],
 //! so only the cert rotates and that needs no shared state.
 
 use std::time::Duration;
 
+use secp256k1::{Keypair, Secp256k1};
 use stratum_apps::key_utils::{Secp256k1PublicKey, Secp256k1SecretKey};
-use stratum_apps::network_helpers::{accept_noise_connection, Error as NoiseHelpersError};
+use stratum_apps::network_helpers::Error as NoiseHelpersError;
+use stratum_core::noise_sv2::Responder;
 use tokio::net::TcpStream;
 
 // ── Re-exports — let consumers import via `crate::noise::*` ─────────
@@ -25,6 +27,9 @@ pub type NoiseError = NoiseHelpersError;
 /// cert expires on its own, without revocation tooling; a reconnect gets a
 /// fresh one.
 pub const DEFAULT_CERT_VALIDITY: Duration = Duration::from_secs(12 * 3600);
+
+/// How long a connection may take for its Noise handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ── NoiseConfig ─────────────────────────────────────────────────────
 
@@ -58,19 +63,15 @@ impl NoiseConfig {
 // ── accept_pool_noise ───────────────────────────────────────────────
 
 /// Accept a freshly-connected `TcpStream` as a Noise responder with the
-/// [`NoiseConfig`] keys. The handshake timeout is internal to `stratum_apps`;
-/// a failed handshake only ends the connection.
+/// [`NoiseConfig`] keys, on a static key and cert of its own. A failed
+/// handshake only ends the connection.
 pub async fn accept_pool_noise(
     stream: TcpStream,
     config: &NoiseConfig,
 ) -> Result<NoiseTcpStream, NoiseError> {
-    accept_noise_connection(
-        stream,
-        config.authority_pub,
-        config.authority_prv,
-        DEFAULT_CERT_VALIDITY.as_secs(),
-    )
-    .await
+    let authority = Keypair::from_secret_key(&Secp256k1::signing_only(), &config.authority_prv.0);
+    let responder = Responder::new(authority, DEFAULT_CERT_VALIDITY.as_secs() as u32);
+    NoiseTcpStream::accept(stream, responder, HANDSHAKE_TIMEOUT).await
 }
 
 #[cfg(test)]
@@ -94,17 +95,5 @@ mod tests {
         assert_eq!(cfg.authority_pub().into_bytes(), pub_k.into_bytes());
         assert_eq!(cfg.authority_prv().into_bytes(), prv_k.into_bytes());
         assert_ne!(pub_k.into_bytes(), [0u8; 32]);
-    }
-
-    /// Pins the signature of `accept_pool_noise` against the upstream
-    /// helper; the full handshake runs in the regtest e2e tests.
-    #[test]
-    fn accept_pool_noise_surface_type_compiles() {
-        fn _assert_signature() {
-            // Compile-time only.
-            async fn _example(stream: TcpStream, cfg: &NoiseConfig) {
-                let _: Result<NoiseTcpStream, NoiseError> = accept_pool_noise(stream, cfg).await;
-            }
-        }
     }
 }

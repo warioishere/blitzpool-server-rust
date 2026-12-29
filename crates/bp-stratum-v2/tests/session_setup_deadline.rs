@@ -3,6 +3,7 @@
 //! A connection that finishes Noise but never completes `SetupConnection` is
 //! closed after `bp_common::SESSION_SETUP_DEADLINE`; one that completed it may
 //! idle without a channel, as a JD-Client does until a miner attaches below it.
+//! A non-ASCII `vendor` does not keep a miner from completing it.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -89,6 +90,88 @@ async fn a_session_without_setup_is_closed_and_one_after_setup_may_idle() {
     server.shutdown().await;
 }
 
+/// The user agent each opened channel was reported with.
+#[derive(Default)]
+struct UserAgents(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl bp_share_hook::DeviceStatusSink for UserAgents {
+    async fn on_device_event(
+        &self,
+        _address: &str,
+        _worker: &str,
+        _session_id: &str,
+        user_agent: Option<&str>,
+        _online: bool,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(user_agent.unwrap_or_default().to_string());
+    }
+}
+
+/// The NerdOCTAXE-γ firmware names itself with a non-ASCII vendor: it is set
+/// up, mines, and is recorded under that name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_miner_with_a_non_ascii_vendor_is_served_under_its_name() {
+    let (_updates_tx, updates_rx) = broadcast::channel::<TemplateUpdate>(8);
+    let user_agents = Arc::new(UserAgents::default());
+    let mut hooks = MiningServerHooks::no_op();
+    hooks.device_status_sink = user_agents.clone();
+    let server = StratumV2MiningServer::spawn(
+        ServerConfig::defaults_for(Network::Regtest),
+        NoiseConfig::new(SRI_TEST_PUB.parse().unwrap(), SRI_TEST_PRV.parse().unwrap()),
+        updates_rx,
+        bp_template_distribution::TemplateSnapshot::default(),
+        Vec::new(),
+        hooks,
+        Arc::new(RwLock::new(JdpDeclaredJobRegistry::new())),
+        sv2_extranonce(),
+        Arc::new(bp_mining_job::MiningJobCache::new()),
+    );
+    let (mut reader, mut writer, _) = connect(&server).await;
+
+    // By hand: `STR0_255` refuses to carry the vendor.
+    let mut payload = vec![0, 2, 0, 2, 0];
+    payload.extend_from_slice(&FLAG_REQUIRES_VERSION_ROLLING.to_le_bytes());
+    payload.extend_from_slice(b"\x04pool\x05\x0d");
+    for field in ["NerdOCTAXE-γ", "BM1370", "v1.1", "id"] {
+        payload.push(field.len() as u8);
+        payload.extend_from_slice(field.as_bytes());
+    }
+    let mut frame = vec![0, 0, 0];
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
+    frame.extend_from_slice(&payload);
+    writer
+        .write_frame(
+            stratum_core::codec_sv2::SerializedFrame::from_bytes(frame.into()).expect("a frame"),
+        )
+        .await
+        .expect("write the setup");
+    assert!(matches!(
+        read_any_message(&mut reader).await,
+        AnyMessageOwned::Common(CommonMessagesOwned::SetupConnectionSuccess(_))
+    ));
+
+    let open = AnyMessageOwned::Mining(MiningOwned::OpenExtendedMiningChannel(
+        OpenExtendedMiningChannelOwned {
+            request_id: 1,
+            user_identity: format!("{REGTEST_ADDR}.octaxe").try_into().unwrap(),
+            nominal_hash_rate: 5.0e12,
+            max_target: [0xFFu8; 32].into(),
+            min_extranonce_size: 8,
+        },
+    ));
+    write_any_message(&mut writer, open).await;
+    common::wait_until(Duration::from_secs(5), || {
+        !user_agents.0.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(*user_agents.0.lock().unwrap(), vec!["NerdOCTAXE-γ/sv2"]);
+    server.shutdown().await;
+}
+
 /// TCP plus Noise to a fresh port of `server`; nothing else is sent.
 async fn connect(server: &StratumV2MiningServer) -> (NoiseTcpReadHalf, NoiseTcpWriteHalf, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -110,7 +193,7 @@ async fn connect(server: &StratumV2MiningServer) -> (NoiseTcpReadHalf, NoiseTcpW
     let socket = TcpStream::connect(addr).await.expect("connect");
     socket.set_nodelay(true).ok();
     let pub_key: Secp256k1PublicKey = SRI_TEST_PUB.parse().expect("parse pub key");
-    let noise = connect_with_noise(socket, Some(pub_key))
+    let noise = connect_with_noise(socket, pub_key)
         .await
         .expect("noise handshake (initiator)");
     let (reader, writer) = noise.into_split();

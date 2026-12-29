@@ -18,7 +18,7 @@ use bp_stratum_v2::extensions::{
     encode_distribution_id_tlv, SetPayoutDistribution, SV2_EXTENSION_TYPE_NON_CUSTODIAL_PAYOUTS,
 };
 use bp_stratum_v2::jdp::client::{
-    AllocateTokenContext, DeclarationRef, PushSolutionInput, ERR_INVALID_MINING_JOB_TOKEN,
+    AllocateTokenContext, DeclarationRef, ERR_INVALID_MINING_JOB_TOKEN,
     ERR_INVALID_PAYOUT_DISTRIBUTION, ERR_STALE_PAYOUT_DISTRIBUTION, FLAG_DECLARE_TX_DATA,
 };
 use bp_stratum_v2::jdp::dynamic_outputs::{
@@ -764,7 +764,7 @@ async fn connect_jdc(addr: std::net::SocketAddr) -> (Reader, Writer) {
     let socket = TcpStream::connect(addr).await.expect("connect");
     socket.set_nodelay(true).ok();
     let pub_key: Secp256k1PublicKey = TEST_PUB.parse().expect("pub key");
-    let noise = connect_with_noise(socket, Some(pub_key))
+    let noise = connect_with_noise(socket, pub_key)
         .await
         .expect("noise handshake");
     noise.into_split()
@@ -1486,7 +1486,7 @@ async fn the_plan_for_a_mode_that_moved_is_dropped_not_superseded() {
             JdcInbound::Message(AnyMessageOwned::JobDeclaration(
                 JobDeclarationOwned::DeclareMiningJobError(e),
             )) => assert_eq!(
-                e.error_code.as_utf8_or_hex(),
+                e.error_code.as_str(),
                 "stale-payout-distribution",
                 "allocate={drive_with_allocate}: the pre-join plan must be gone, not sitting \
                  in the grace window"
@@ -1527,7 +1527,7 @@ async fn a_served_session_is_handed_a_new_plan_when_its_mode_moves() {
         JdcInbound::Message(AnyMessageOwned::JobDeclaration(
             JobDeclarationOwned::DeclareMiningJobError(e),
         )) => assert_eq!(
-            e.error_code.as_utf8_or_hex(),
+            e.error_code.as_str(),
             "stale-payout-distribution",
             "a coinbase paying the plan for the old mode must not be blessed"
         ),
@@ -1845,7 +1845,13 @@ impl DeclaredJobValidator for ClosedSessions {
         JobVerdict::Accepted
     }
 
-    async fn propagate_solution(&self, _session_id: u32, _solution: &PushSolutionInput) {}
+    async fn propagate_solution(
+        &self,
+        _session_id: u32,
+        _coinbase: &bitcoin::Transaction,
+        _header: &bitcoin::block::Header,
+    ) {
+    }
 
     fn session_closed(&self, session_id: u32) {
         self.closed.lock().unwrap().push(session_id);

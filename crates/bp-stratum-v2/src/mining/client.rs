@@ -1116,9 +1116,6 @@ pub fn handle_submit_shares_extended<C: Clock>(
     submission: &SubmitSharesExtendedInput,
     now_ms: u64,
 ) -> HandlerOutcome {
-    let ext_0x0002_negotiated = state
-        .negotiated_extensions
-        .contains(&crate::extensions::SV2_EXTENSION_TYPE_WORKER_ID);
     let share_logs = state.share_logs;
     let channel = match submit_channel(
         &mut state.channels,
@@ -1162,7 +1159,6 @@ pub fn handle_submit_shares_extended<C: Clock>(
         ext_job,
         job_difficulty,
         now_ms,
-        ext_0x0002_negotiated,
         share_logs,
     );
     feed_vardiff(state, submission.channel_id, &validation);
@@ -2329,7 +2325,6 @@ pub(crate) mod tests {
         job: &ExtendedJob,
         job_difficulty: bp_share::Difficulty,
         now_ms: u64,
-        ext_0x0002_negotiated: bool,
         debug_share_logs: bool,
     ) -> ShareValidation {
         let job_target = ch.target_for(job_difficulty);
@@ -2345,7 +2340,6 @@ pub(crate) mod tests {
             job,
             job_difficulty,
             now_ms,
-            ext_0x0002_negotiated,
             debug_share_logs,
         )
     }
@@ -3202,7 +3196,7 @@ pub(crate) mod tests {
             version: 0,
             ntime: 0,
             extranonce: ExtranonceBytes::from_slice(&[0; 8]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let out = handle_submit_shares_extended(&mut s, &sub, 0);
         match &out.outbound[0] {
@@ -3255,7 +3249,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11; 8]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let out = handle_submit_shares_extended(&mut s, &sub, 0);
         assert!(matches!(
@@ -3312,7 +3306,7 @@ pub(crate) mod tests {
                 version: 0x2000_0000,
                 ntime: 0x6500_0001,
                 extranonce: ExtranonceBytes::from_slice(&[0x11; 8]),
-                tlvs: Vec::new(),
+                tlv_worker_name: None,
             };
             let out = handle_submit_shares_extended(&mut s, &sub, 0);
             match out.events.first() {
@@ -4027,7 +4021,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11; 4]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let out = handle_submit_shares_extended(&mut s, &extended_submit, clock.now_ms());
         assert!(
@@ -4101,7 +4095,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11; 4]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let out = handle_submit_shares_extended(&mut s, &sub, clock.now_ms());
         assert!(
@@ -4167,7 +4161,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11; 7]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let out = handle_submit_shares_extended(&mut s, &sub, clock.now_ms());
         assert!(
@@ -5222,7 +5216,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11u8; 8]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let member_ch = s.channels.get_mut(&member).unwrap();
         let res = validate_ext(
@@ -5231,7 +5225,6 @@ pub(crate) mod tests {
             &job,
             Difficulty(1.0 / 4_294_967_296.0),
             2_000,
-            false,
             false,
         );
         assert!(
@@ -5350,7 +5343,7 @@ pub(crate) mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: ExtranonceBytes::from_slice(&[0x11u8; 8]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         };
         let res = validate_ext(
             s.channels.get_mut(&ch1).unwrap(),
@@ -5358,7 +5351,6 @@ pub(crate) mod tests {
             &job,
             Difficulty(1.0 / 4_294_967_296.0),
             3_000,
-            false,
             false,
         );
         assert!(

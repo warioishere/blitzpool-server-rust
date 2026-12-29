@@ -32,7 +32,6 @@ use crate::jdp::client::{
     handle_declare_mining_job, handle_provide_missing_transactions_success, handle_push_solution,
     handle_request_extensions, handle_setup_connection, AllocateTokenContext, DeclarationContext,
     DeclarationRef, JdpHandlerOutcome, JdpOutboundFrame, JdpSessionEvent, JdpSessionState,
-    PushSolutionInput,
 };
 use crate::jdp::dynamic_outputs::CandidateBacking;
 use crate::jdp::tx_validation::DeclaredTxs;
@@ -158,10 +157,15 @@ pub trait DeclaredJobValidator: Send + Sync {
     async fn validate_declaration(&self, job: DeclaredJobToValidate<'_>) -> JobVerdict;
 
     /// Propagate a `PushSolution` through the node (SV2 JDP/PushSolution: the
-    /// JDS MUST propagate it). The block is rebuilt from the session's most
-    /// recent accepted declaration; a solution that does not rebuild into a
-    /// block meeting the target is left to the JDC.
-    async fn propagate_solution(&self, session_id: u32, solution: &PushSolutionInput);
+    /// JDS MUST propagate it): `coinbase` and `header` of the solved block,
+    /// whose other transactions the validator holds for the session's most
+    /// recent accepted declaration. A block on an older one is left to the JDC.
+    async fn propagate_solution(
+        &self,
+        session_id: u32,
+        coinbase: &bitcoin::Transaction,
+        header: &bitcoin::block::Header,
+    );
 
     /// Drop whatever the validator keeps for this session.
     fn session_closed(&self, session_id: u32);
@@ -171,9 +175,6 @@ pub trait DeclaredJobValidator: Send + Sync {
 pub struct DeclaredJobToValidate<'a> {
     /// The validator keeps per-session state; must be the declaring connection.
     pub session_id: u32,
-    /// The declaration's `request_id`, the same on every ask about it, so the
-    /// node pairs an ask that supplies transactions with the one before it.
-    pub request_id: u32,
     pub version: u32,
     pub coinbase_tx_prefix: &'a [u8],
     pub coinbase_tx_suffix: &'a [u8],
@@ -812,11 +813,22 @@ async fn dispatch_jdp_inbound(
         }
         InboundJdpFrame::PushSolution(input) => {
             let pool_target = hooks.chain_tip.current_target().await;
-            // Propagation first: it shrinks the orphan window, booking can wait.
+            let outcome = handle_push_solution(state, &input, pool_target);
+            // Before the events book the block: propagation shrinks the orphan
+            // window, booking can wait.
             if let Some(validator) = hooks.job_validator.as_ref() {
-                validator.propagate_solution(session_id, &input).await;
+                for event in &outcome.events {
+                    if let JdpSessionEvent::FoundBlock {
+                        coinbase, header, ..
+                    } = event
+                    {
+                        validator
+                            .propagate_solution(session_id, coinbase, header)
+                            .await;
+                    }
+                }
             }
-            handle_push_solution(state, &input, pool_target)
+            outcome
         }
     }
 }
@@ -837,7 +849,6 @@ async fn node_refuses_declaration(
     let ask = |supplied_txs| {
         validator.validate_declaration(DeclaredJobToValidate {
             session_id,
-            request_id: declared.request_id,
             version: declared.version,
             coinbase_tx_prefix: &declared.coinbase_tx_prefix,
             coinbase_tx_suffix: &declared.coinbase_tx_suffix,
@@ -1292,11 +1303,11 @@ mod tests {
     }
 
     /// Fake node: scripted verdicts, then `Accepted`. Records whether each ask
-    /// supplied transactions, and which sessions' solutions it propagated.
+    /// supplied transactions, and the blocks it propagated by session.
     struct StubValidator {
         verdicts: std::sync::Mutex<std::collections::VecDeque<JobVerdict>>,
         asks: std::sync::Mutex<Vec<bool>>,
-        propagated: std::sync::Mutex<Vec<u32>>,
+        propagated: std::sync::Mutex<Vec<(u32, bitcoin::BlockHash)>>,
     }
 
     impl StubValidator {
@@ -1330,8 +1341,16 @@ mod tests {
                 .unwrap_or(JobVerdict::Accepted)
         }
 
-        async fn propagate_solution(&self, session_id: u32, _solution: &PushSolutionInput) {
-            self.propagated.lock().unwrap().push(session_id);
+        async fn propagate_solution(
+            &self,
+            session_id: u32,
+            _coinbase: &bitcoin::Transaction,
+            header: &bitcoin::block::Header,
+        ) {
+            self.propagated
+                .lock()
+                .unwrap()
+                .push((session_id, header.block_hash()));
         }
 
         fn session_closed(&self, _session_id: u32) {}
@@ -1491,8 +1510,8 @@ mod tests {
     }
 
     /// A declaration the pool's own checks refuse never reaches the node, whose
-    /// validation engine would otherwise keep it as the job a `PushSolution` is
-    /// rebuilt from. The same declaration on a known tip does reach it.
+    /// validator would otherwise keep its transactions as the ones a solved
+    /// block is propagated with. The same declaration on a known tip does reach it.
     #[tokio::test(flavor = "current_thread")]
     async fn a_declaration_the_pool_refuses_never_reaches_the_node() {
         let run = |tip: Option<[u8; 32]>| async move {
@@ -1527,21 +1546,19 @@ mod tests {
         );
     }
 
-    /// A `PushSolution` is handed to the node for propagation, whether or not
-    /// the pool matches it to a declaration.
+    /// A `PushSolution` that solves a declared job is handed to the node as the
+    /// block it solves, one that solves none is not.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_pushed_solution_is_handed_to_the_node() {
+    async fn a_pushed_solution_on_a_declared_job_is_handed_to_the_node() {
         let mut state = fresh_session();
         let _ = handle_setup_connection(&mut state, &jdp_setup());
         state.full_template_mode = true;
         let validator = StubValidator::new(JobVerdict::Accepted);
         let hooks = validating_hooks(&validator, true);
         let bridge = fresh_bridge();
-
-        let _ = dispatch_jdp_inbound(
-            &mut state,
-            InboundJdpFrame::PushSolution(PushSolutionInput {
-                extranonce: vec![0; 8],
+        let solution = || {
+            InboundJdpFrame::PushSolution(crate::jdp::client::PushSolutionInput {
+                extranonce: vec![0; crate::jdp::client::tests::EXTRANONCE_SLOT],
                 header: crate::jdp::client::SolutionHeader {
                     prev_hash: [0xAA; 32],
                     version: 0x2000_0000,
@@ -1549,15 +1566,41 @@ mod tests {
                     nonce: 0,
                     n_bits: 0,
                 },
-            }),
+            })
+        };
+
+        let out = dispatch_jdp_inbound(&mut state, solution(), &hooks, &bridge, 7, 1_000).await;
+        assert!(
+            out.events.is_empty(),
+            "nothing declared yet: {:?}",
+            out.events
+        );
+        assert!(validator.propagated.lock().unwrap().is_empty());
+
+        let token = issue_token(&mut state, 1_000);
+        let declaration = crate::jdp::client::DeclareMiningJobInput {
+            wtxid_list: vec![],
+            ..declare_input(token)
+        };
+        let out = dispatch_jdp_inbound(
+            &mut state,
+            InboundJdpFrame::DeclareMiningJob(declaration),
             &hooks,
             &bridge,
             7,
             1_000,
         )
         .await;
+        assert!(declared(&out), "precondition: got {:?}", out.outbound);
 
-        assert_eq!(*validator.propagated.lock().unwrap(), vec![7]);
+        let out = dispatch_jdp_inbound(&mut state, solution(), &hooks, &bridge, 7, 1_000).await;
+        let Some(JdpSessionEvent::FoundBlock { header, .. }) = out.events.first() else {
+            panic!("the solution must still be booked, got {:?}", out.events);
+        };
+        assert_eq!(
+            *validator.propagated.lock().unwrap(),
+            vec![(7, header.block_hash())]
+        );
     }
 
     fn refused_for_token(outcome: &JdpHandlerOutcome) -> bool {
@@ -1710,7 +1753,8 @@ mod tests {
             *self.0.lock().unwrap()
         }
         async fn current_target(&self) -> Option<[u8; 32]> {
-            None
+            // Every header meets it.
+            Some([0xFF; 32])
         }
     }
 

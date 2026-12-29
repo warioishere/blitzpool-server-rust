@@ -31,7 +31,7 @@ use stratum_core::parsers_sv2::{
 use crate::codec_common::{
     bytes_to_32, decode_request_extensions, decode_setup_connection, request_extensions_error,
     request_extensions_success, setup_connection_error, setup_connection_success, str0255,
-    token_from_bytes, utf8_from_bytes, CodecError, SetupConnectionInput,
+    token_from_bytes, CodecError, SetupConnectionInput,
 };
 use crate::extensions::RequestExtensions as LocalRequestExtensions;
 use crate::mining::client::{
@@ -67,7 +67,7 @@ pub fn decode_mining_inbound(
 ) -> Result<Option<InboundMiningFrame>, CodecError> {
     match msg {
         AnyMessage::Common(CommonMessages::SetupConnection(m)) => Ok(Some(
-            InboundMiningFrame::SetupConnection(decode_setup_connection(m)?),
+            InboundMiningFrame::SetupConnection(decode_setup_connection(m)),
         )),
         AnyMessage::Extensions(Extensions::ExtensionsNegotiation(
             ExtensionsNegotiation::RequestExtensions(m),
@@ -113,7 +113,7 @@ fn decode_open_std_channel(
 ) -> Result<OpenStandardMiningChannelInput, CodecError> {
     Ok(OpenStandardMiningChannelInput {
         request_id: m.get_request_id_as_u32(),
-        user_identity: utf8_from_bytes(m.user_identity.as_bytes())?,
+        user_identity: m.user_identity.as_str().to_string(),
         nominal_hash_rate: m.nominal_hash_rate,
         max_target: bytes_to_32(m.max_target.as_bytes())?,
     })
@@ -124,7 +124,7 @@ fn decode_open_ext_channel(
 ) -> Result<OpenExtendedMiningChannelInput, CodecError> {
     Ok(OpenExtendedMiningChannelInput {
         request_id: m.get_request_id_as_u32(),
-        user_identity: utf8_from_bytes(m.user_identity.as_bytes())?,
+        user_identity: m.user_identity.as_str().to_string(),
         nominal_hash_rate: m.nominal_hash_rate,
         max_target: bytes_to_32(m.max_target.as_bytes())?,
         min_extranonce_size: m.min_extranonce_size,
@@ -142,7 +142,7 @@ fn decode_update_channel(m: Sv2UpdateChannel<'_>) -> Result<UpdateChannelInput, 
 fn decode_close_channel(m: Sv2CloseChannel<'_>) -> Result<CloseChannelInput, CodecError> {
     Ok(CloseChannelInput {
         channel_id: m.channel_id,
-        reason_code: utf8_from_bytes(m.reason_code.as_bytes())?,
+        reason_code: m.reason_code.as_str().to_string(),
     })
 }
 
@@ -171,7 +171,7 @@ fn decode_submit_shares_extended(
         // Trailing TLVs (ext 0x0002 Worker-ID etc.) are not in the
         // `AnyMessage`; the IO layer extracts them via
         // `parse_message_frame_with_tlvs` and fills this field.
-        tlvs: Vec::new(),
+        tlv_worker_name: None,
     })
 }
 
@@ -483,16 +483,6 @@ mod tests {
         }
     }
 
-    /// The firmware string is never stored, but a non-UTF-8 one still
-    /// refuses the setup.
-    #[test]
-    fn decode_setup_connection_refuses_non_utf8_firmware() {
-        let mut setup = build_setup_connection();
-        setup.firmware = (&[0xffu8, 0xfe][..]).try_into().unwrap();
-        let msg = AnyMessage::Common(CommonMessages::SetupConnection(setup));
-        assert!(decode_mining_inbound(msg).is_err());
-    }
-
     // ── decode_request_extensions ──────────────────────────────────
 
     #[test]
@@ -647,10 +637,7 @@ mod tests {
         let msg = encode_mining_outbound(frame).unwrap();
         match msg {
             AnyMessageOwned::Common(CommonMessagesOwned::SetupConnectionError(e)) => {
-                assert_eq!(
-                    utf8_from_bytes(e.error_code.as_bytes()).unwrap(),
-                    "unsupported-protocol"
-                );
+                assert_eq!(e.error_code.as_str().to_string(), "unsupported-protocol");
             }
             _ => panic!("expected SetupConnectionError"),
         }
@@ -687,10 +674,7 @@ mod tests {
             AnyMessageOwned::Mining(MiningOwned::SubmitSharesError(e)) => {
                 assert_eq!(e.channel_id, 1);
                 assert_eq!(e.sequence_number, 7);
-                assert_eq!(
-                    utf8_from_bytes(e.error_code.as_bytes()).unwrap(),
-                    "stale-share"
-                );
+                assert_eq!(e.error_code.as_str().to_string(), "stale-share");
             }
             _ => panic!("expected SubmitSharesError"),
         }

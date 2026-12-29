@@ -44,15 +44,14 @@ independently and are tracked differently.
   `stratum-core`. Higher-level helpers and reference binaries.
 - **Relevant subdirs**:
   - `stratum-apps/`: crate `stratum-apps`. Noise-wrapped tokio `TcpStream`
-    (`network_helpers::accept_noise_connection`), `task_manager`,
-    `key_utils`. Feature-flagged (`pool` / `jd_server` / `jd_client` /
-    `translator` / `mining_device`); this workspace enables `pool`.
+    (`network_helpers::noise_stream`), `key_utils`, `task_manager`.
+    Feature-flagged (`pool` / `jd_server` / `jd_client` / `translator` /
+    `mining_device`); this workspace enables `pool`.
   - `bitcoin-core-sv2/`: crate `bitcoin_core_sv2`. IPC bridge to
     bitcoin-core over Cap'n-Proto. Provides `BitcoinCoreSv2TDP` (Template
     Distribution Protocol client) and `BitcoinCoreSv2JDP` (Job Declaration
     Protocol pool-side client). `bp-template-distribution` uses the TDP
-    client; `bin/blitzpool/src/jdp_hooks.rs` uses `runtime_api` and reaches
-    the JDP side through `jd_server_sv2` (see §4).
+    client, `bin/blitzpool/src/job_validator.rs` the JDP client.
   - `pool-apps/`, `miner-apps/`: runnable reference binaries (`pool_sv2`,
     `jd_server_sv2`, `jd_client_sv2`, `translator_sv2`). Not run here; see §4.
 - **License**: dual MIT / Apache 2.0 (compatible with AGPL-3.0)
@@ -71,8 +70,8 @@ stratum-mining/sv2-apps  <-- app-layer helpers (Noise-TCP, IPC, task mgmt)
 ```
 
 `sv2-apps` depends on `stratum`. The workspace depends on **both**:
-`bitcoin_core_sv2`, `stratum-apps` and `jd_server_sv2` from sv2-apps, and
-`stratum-core` from stratum. Cargo's resolver builds one version of each
+`bitcoin_core_sv2` and `stratum-apps` from sv2-apps, and `stratum-core` from
+stratum. Cargo's resolver builds one version of each
 transitive crate (e.g. `binary_sv2`) only if all pins agree.
 
 ---
@@ -86,28 +85,26 @@ uses `<dep> = { workspace = true }`, so the version is set in one place.
 
 | Crate | Source | Pin type | Current pin |
 |---|---|---|---|
-| `stratum-core` | crates.io | `version` | `0.7.0` (`binary_sv2 v8`) |
-| `stratum-apps` | `github.com/stratum-mining/sv2-apps.git` | `tag = "..."` | `v0.9.0` |
-| `bitcoin_core_sv2` | `github.com/stratum-mining/sv2-apps.git` | `tag = "..."` | `v0.9.0` |
-| `jd_server_sv2` | `github.com/stratum-mining/sv2-apps.git` | `tag = "..."` | `v0.9.0` |
+| `stratum-core` | crates.io | `version` | `0.8.0` (`binary_sv2 v9`) |
+| `stratum-apps` | `github.com/stratum-mining/sv2-apps.git` | `tag = "..."` | `v0.10.0` |
+| `bitcoin_core_sv2` | `github.com/stratum-mining/sv2-apps.git` | `tag = "..."` | `v0.10.0` |
+| `secp256k1` | crates.io | `version` | `0.28.2` |
 
-**Why they must agree**: `bitcoin_core_sv2` at `v0.9.0` transitively pins
-`stratum-core = "0.7.0"` from crates.io. The workspace declares the same
-`0.7.0` so Cargo builds one `stratum-core` instead of two. All three sv2-apps
+**Why they must agree**: `bitcoin_core_sv2` at `v0.10.0` transitively pins
+`stratum-core = "0.8.0"` from crates.io. The workspace declares the same
+`0.8.0` so Cargo builds one `stratum-core` instead of two. Both sv2-apps
 crates carry the same tag for the same reason: a mismatch splits the
-transitive `stratum` graph and the build breaks. This is a type-level
-requirement, not only a build-size concern: `jdp_hooks.rs` hands
-`DeclareMiningJobOwned` values to `jd_server_sv2`, and two `binary_sv2` majors
-side by side do not type-check.
+transitive `stratum` graph, and two `binary_sv2` majors side by side do not
+type-check. `secp256k1` is the major whose key types `stratum-apps` wraps and
+`noise_sv2` takes (`bp-stratum-v2/src/noise.rs`); `bitcoin` has its own.
 
-The code goes through the version-agnostic `bitcoin_core_sv2::runtime_api`.
-The backend (`v31x` or `v32x`) follows `[tdp] bitcoin_core_version`,
-default `bp_template_distribution::DEFAULT_BITCOIN_CORE_VERSION` (v32), and is
-resolved once in `bin/blitzpool/src/boot.rs` for the TDP worker and the JDP
-validation engine alike. A pushed JDP solution is propagated through the same
-engine (`BitcoinCoreIPCEngine::handle_push_solution`, IPC `submitBlock`); the
-`v31x` backend drops it with a warning, since a v31 node has no `submitBlock`.
-Upstream's `v30x` backend is not offered: no regtest here has run it.
+The code goes through the version-agnostic `bitcoin_core_sv2::runtime_api`,
+which detects the node's release on every connect and picks the backend. The
+JDP client validates declared jobs (`checkBlock`) and propagates solved blocks
+(`submitBlock`); its `v31x` backend drops the latter with a warning, since a
+v31 node has no `submitBlock`. Boot refuses a release outside
+`SUPPORTED_BITCOIN_CORE` (`bin/blitzpool/src/boot.rs`): upstream also has a
+`v30x` backend, but no regtest here has run it.
 
 ### Tag to tag, never upstream `main`
 
@@ -140,28 +137,25 @@ workspace version is always the exact crates.io version the pinned
 `bitcoin_core_sv2` pins.
 
 1. Read the sv2-apps changes since the current tag (commands in §5). Look
-   especially at `bitcoin-core-sv2/`, `stratum-apps/` and
-   `pool-apps/jd-server/`.
+   especially at `bitcoin-core-sv2/` and `stratum-apps/`.
 2. Pick the target **tag** (`git tag | sort -V` in an sv2-apps clone). Never
    a branch, see above.
-3. Update **all three** sv2-apps lines in the workspace `Cargo.toml`:
+3. Update **both** sv2-apps lines in the workspace `Cargo.toml`:
    ```toml
    bitcoin_core_sv2 = { ... tag = "<new>" }
    stratum-apps     = { ... tag = "<new>", features = ["pool"] }
-   jd_server_sv2    = { ... tag = "<new>" }
    ```
 4. Reconcile `stratum-core`: read `bitcoin-core-sv2/Cargo.toml` at the new
    tag and copy the crates.io version it pins into the workspace pin.
    If that tag pins `stratum-core` by **git branch** rather than by version,
    stop: that is the unreproducible case described above.
-5. `cargo update -p bitcoin_core_sv2 -p stratum-apps -p jd_server_sv2 -p stratum-core`.
+5. `cargo update -p bitcoin_core_sv2 -p stratum-apps -p stratum-core`.
 6. **Bitcoin Core compatibility**: the Cap'n-Proto schema in
    `bitcoin_core_sv2` targets specific Bitcoin Core releases. Confirm every
-   release `bp_config::BitcoinCoreVersion` accepts still has a backend, and
-   that `DEFAULT_BITCOIN_CORE_VERSION` matches the Core the regtests run. The schema files live under `bitcoin-core-sv2/` upstream.
+   release in `SUPPORTED_BITCOIN_CORE` still has a backend. The schema files live under `bitcoin-core-sv2/` upstream.
 7. `cargo check --workspace`, then `cargo test --workspace -- --nocapture`.
    Breaking changes usually surface in `bp-template-distribution`,
-   `bin/blitzpool/src/jdp_hooks.rs` and the `bp-stratum-v2` codecs. The
+   `bin/blitzpool/src/job_validator.rs` and the `bp-stratum-v2` codecs. The
    regtests in `bp-template-distribution/tests/` and `bp-stratum-v2/tests/`
    run only locally against a real Bitcoin Core.
 8. Update §2 A of this file in the same commit.
@@ -183,9 +177,8 @@ special procedure.
 
 ## 3. Checklist for a §2 A bump
 
-- [ ] All three sv2-apps crates (`bitcoin_core_sv2` + `stratum-apps` +
-      `jd_server_sv2`) carry the **same** tag, and it is a tag, not
-      `branch = "main"`
+- [ ] Both sv2-apps crates (`bitcoin_core_sv2` + `stratum-apps`) carry the
+      **same** tag, and it is a tag, not `branch = "main"`
 - [ ] Workspace `stratum-core` equals the crates.io version that tag pins
 - [ ] `cargo update -p <bumped-crates>` ran cleanly
 - [ ] `cargo check --workspace`: every breaking type change reconciled in the
@@ -210,7 +203,7 @@ These exist upstream but are deliberately not used:
 | Component | Source | Why not |
 |---|---|---|
 | `pool_sv2` | `sv2-apps/pool-apps/pool/` | Reference pool binary. Different channel topology and different hook points. Used as a behaviour reference (e.g. the `bad-extranonce-size` wire code in its `channel_manager/mining_message_handler.rs`), never as a library. |
-| `jd_server_sv2` as a **service** | `sv2-apps/pool-apps/jd-server/` | Not run; the JDS state machine lives in `bp-stratum-v2/src/jdp/*`. The crate is a library dependency for exactly one item, `job_declarator::job_validation::bitcoin_core_ipc::BitcoinCoreIPCEngine` (declared-job validation through Core's `checkBlock`, used in `bin/blitzpool/src/jdp_hooks.rs`), which is why it is pinned in §2 A. |
+| `jd_server_sv2` | `sv2-apps/pool-apps/jd-server/` | The JDS state machine lives in `bp-stratum-v2/src/jdp/*`. Its validation engine accepts only coinbases that pay a single pool script, which refuses every ext 0x0003 payout distribution, so declared jobs go to `bitcoin_core_sv2` directly. |
 | `jd_client_sv2` / `translator_sv2` / `mining_device_sv2` | `sv2-apps/miner-apps/*` | Miner-side reference binaries; this is a pool. |
 | `sv1_api` | `stratum-core` (feature-gated `sv1`) | The SV1 stack is `bp-stratum-v1`, which carries pool-side behaviour the generic API does not. |
 | `with_buffer_pool` as a deliberate choice | feature on `stratum-core` + `stratum-apps` | Enabled only because `stratum-apps`' `pool` feature turns it on. Not profiled; no claim about its effect. |
@@ -230,20 +223,17 @@ their paths):
 # published from. That repo's tags are v1.x and do not follow the crate
 # version, so take the commit from the published crate itself:
 SHA=$(grep -o '"sha1": "[0-9a-f]*"' \
-  ~/.cargo/registry/src/*/stratum-core-0.7.0/.cargo_vcs_info.json | cut -d'"' -f4)
+  ~/.cargo/registry/src/*/stratum-core-0.8.0/.cargo_vcs_info.json | cut -d'"' -f4)
 git -C "$STRATUM" log --oneline "$SHA"..origin/main | head -40
 
 # sv2-apps changes since the pinned tag
-git -C "$SV2_APPS" log --oneline v0.9.0..origin/main | head -40
+git -C "$SV2_APPS" log --oneline v0.10.0..origin/main | head -40
 
 # bitcoin_core_sv2-specific changes
-git -C "$SV2_APPS" log --oneline v0.9.0..origin/main -- bitcoin-core-sv2/
+git -C "$SV2_APPS" log --oneline v0.10.0..origin/main -- bitcoin-core-sv2/
 
 # stratum-apps-specific changes
-git -C "$SV2_APPS" log --oneline v0.9.0..origin/main -- stratum-apps/
-
-# jd_server_sv2-specific changes (only the validation engine is used)
-git -C "$SV2_APPS" log --oneline v0.9.0..origin/main -- pool-apps/jd-server/
+git -C "$SV2_APPS" log --oneline v0.10.0..origin/main -- stratum-apps/
 ```
 
 Look for:

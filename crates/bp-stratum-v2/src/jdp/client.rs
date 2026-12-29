@@ -657,8 +657,8 @@ pub struct DeclarationAcceptance {
 
 /// The pool's own checks on a declaration, refusing it or settling what it is
 /// accepted on. Pure, so the IO layer runs it before asking the node: the
-/// node's validation engine keeps the last declaration it accepted as the one
-/// a `PushSolution` is rebuilt from, so it must not see one the pool refuses.
+/// validator keeps the transactions of the last declaration the node accepted
+/// to propagate a solved block with, so it must not see one the pool refuses.
 pub fn declaration_refusal(
     state: &JdpSessionState,
     input: &DeclareMiningJobInput,
@@ -1003,7 +1003,7 @@ pub(crate) mod tests {
 
     /// A well-formed `coinbase_tx_prefix`: header, BIP-34 height push, and a
     /// 12-byte extranonce slot the prefix stops at.
-    const EXTRANONCE_SLOT: usize = 12;
+    pub(crate) const EXTRANONCE_SLOT: usize = 12;
     pub(crate) fn coinbase_prefix() -> Vec<u8> {
         use bitcoin::consensus::Encodable;
         let script_sig_head: [u8; 3] = [0x03, 0xC8, 0x00];

@@ -42,6 +42,7 @@ bp-share-hook = { workspace = true }
 # (feature = "pool" pulls network + config + core + with_buffer_pool).
 stratum-core = { workspace = true }
 stratum-apps = { workspace = true }
+secp256k1 = { workspace = true }
 
 # rust-bitcoin for header/script/transaction types in share validation +
 # block reconstruction. Shared crate with bp-mining-job.

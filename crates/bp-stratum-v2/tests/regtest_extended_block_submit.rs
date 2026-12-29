@@ -200,7 +200,7 @@ async fn run_block_submit_case(miner_extranonce_size: u8, rolled_version_bits: u
         version: header_version,
         ntime: prev_hash.header_timestamp,
         extranonce: miner_extranonce,
-        tlvs: Vec::new(),
+        tlv_worker_name: None,
     };
     let job_target = channel.target_for(job_difficulty);
     let view = ExtendedChannelView {
@@ -215,7 +215,6 @@ async fn run_block_submit_case(miner_extranonce_size: u8, rolled_version_bits: u
         &ext_job,
         job_difficulty,
         /* now_ms = */ 0,
-        /* ext_0x0002_negotiated = */ false,
         /* debug_share_logs = */ false,
     );
     let accept = match validation {

@@ -159,29 +159,25 @@ proptest = "1"
 
 # Bitcoin Core IPC bridge (Cap'n-Proto over UNIX socket → SV2 TDP/JDP).
 # Runtime dependency (MIT/Apache, no source copy); Cargo caches the checkout in
-# ~/.cargo/git. Speaks the Bitcoin Core v31 and v32 IPC schemas, picked by
-# `[tdp] bitcoin_core_version`, and needs
+# ~/.cargo/git. Picks the IPC schema of the node it connects to by itself, and needs
 # capnproto/libcapnp-dev as system deps. Pin policy and bump procedure:
 # UPSTREAM_DEPS.md.
 #
-# UPSTREAM-PIN: stratum-mining/sv2-apps tag v0.9.0. All three sv2-apps crates
+# UPSTREAM-PIN: stratum-mining/sv2-apps tag v0.10.0. Both sv2-apps crates
 # share the tag so Cargo builds one stratum-core graph.
-bitcoin_core_sv2 = { git = "https://github.com/stratum-mining/sv2-apps.git", tag = "v0.9.0" }
+bitcoin_core_sv2 = { git = "https://github.com/stratum-mining/sv2-apps.git", tag = "v0.10.0" }
 # stratum-core: the SV2 message types the pool builds and parses directly.
-# Exactly the crates.io version sv2-apps v0.9.0 pins (0.7.0, binary_sv2 v8),
+# Exactly the crates.io version sv2-apps v0.10.0 pins (0.8.0, binary_sv2 v9),
 # so Cargo builds one stratum-core graph.
-stratum-core = "0.7.0"
+stratum-core = "0.8.0"
 # stratum-apps: the SV2 app-layer helpers (Noise-wrapped tokio TcpStream via
-# `network_helpers::accept_noise_connection`, key_utils, task_manager).
+# `network_helpers::noise_stream`, key_utils, user_identity TLV parsing).
 # Feature `pool` pulls network + config + core + with_buffer_pool. Same tag
 # as bitcoin_core_sv2 so Cargo builds one stratum-core graph.
-stratum-apps = { git = "https://github.com/stratum-mining/sv2-apps.git", tag = "v0.9.0", features = ["pool"] }
-# SRI's JDS library, used for exactly
-# `job_declarator::job_validation::bitcoin_core_ipc::BitcoinCoreIPCEngine`:
-# bitcoin-core validates a declared job (`checkBlock`, SV2 JDP/Job Declarator
-# Server) and propagates a pushed solution (`submitBlock`, SV2
-# JDP/PushSolution). A pure `[lib]` crate; same tag so Cargo builds one graph.
-jd_server_sv2 = { git = "https://github.com/stratum-mining/sv2-apps.git", tag = "v0.9.0" }
+stratum-apps = { git = "https://github.com/stratum-mining/sv2-apps.git", tag = "v0.10.0", features = ["pool"] }
+# The secp256k1 major `stratum-apps`' key types and `noise_sv2` wrap; `bitcoin`
+# carries its own, newer one.
+secp256k1 = { version = "0.28.2", default-features = false, features = ["std"] }
 # async-channel: vom obigen Crate genutzte channel-Lib für die TDP-IO-Boundary.
 # Wir matchen die exakte Version damit Sender/Receiver kompatibel sind.
 async-channel = "1.5"

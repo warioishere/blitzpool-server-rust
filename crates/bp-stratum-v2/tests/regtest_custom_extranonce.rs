@@ -274,7 +274,7 @@ async fn connect_and_open(server_addr: std::net::SocketAddr, worker: &str) -> (R
     let socket = TcpStream::connect(server_addr).await.expect("connect");
     socket.set_nodelay(true).ok();
     let pub_key: Secp256k1PublicKey = SRI_TEST_PUB.parse().expect("parse pub key");
-    let noise = connect_with_noise(socket, Some(pub_key))
+    let noise = connect_with_noise(socket, pub_key)
         .await
         .expect("noise handshake");
     let (mut reader, mut writer) = noise.into_split();

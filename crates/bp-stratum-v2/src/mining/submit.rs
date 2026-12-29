@@ -172,10 +172,10 @@ pub struct SubmitSharesExtendedInput {
     pub version: u32,
     pub ntime: u32,
     pub extranonce: ExtranonceBytes,
-    /// TLVs after the base payload, resolved into
-    /// [`ShareAccept::effective_worker_name`] via
-    /// [`crate::extensions::resolve_share_worker_name_from_tlv`].
-    pub tlvs: Vec<stratum_core::parsers_sv2::Tlv>,
+    /// The worker named by an ext 0x0002 TLV, from
+    /// [`crate::extensions::share_worker_name`]; becomes
+    /// [`ShareAccept::effective_worker_name`].
+    pub tlv_worker_name: Option<String>,
 }
 
 // ── Standard-channel job context ─────────────────────────────────────
@@ -392,7 +392,6 @@ pub fn validate_submit_extended(
     ext_job: &ExtendedJob,
     job_difficulty: Difficulty,
     now_ms: u64,
-    ext_0x0002_negotiated: bool,
     debug_share_logs: bool,
 ) -> ShareValidation {
     let classification = classify_extended_job(ext_job, now_ms, &view.job_lifecycle);
@@ -509,10 +508,6 @@ pub fn validate_submit_extended(
     } else {
         Vec::new()
     };
-    let effective_worker_name = crate::extensions::resolve_share_worker_name_from_tlv(
-        &submission.tlvs,
-        ext_0x0002_negotiated,
-    );
 
     ShareValidation::Accepted(Box::new(ShareAccept {
         effective_difficulty: job_difficulty,
@@ -523,7 +518,7 @@ pub fn validate_submit_extended(
         jdp_claims_the_block: ext_job.jdp_claims_the_block,
         payouts_fingerprint: ext_job.payouts_fingerprint,
         witness_coinbase,
-        effective_worker_name,
+        effective_worker_name: submission.tlv_worker_name.clone(),
         coinbase_tx_value_remaining: ext_job.coinbase_tx_value_remaining,
     }))
 }
@@ -654,7 +649,7 @@ mod tests {
             version: 0x2000_0000,
             ntime: 0x6500_0001,
             extranonce: SmallVec::from_slice(&[0x11; 8]),
-            tlvs: Vec::new(),
+            tlv_worker_name: None,
         }
     }
 
@@ -686,7 +681,6 @@ mod tests {
         job: &ExtendedJob,
         job_difficulty: Difficulty,
         now_ms: u64,
-        ext_0x0002_negotiated: bool,
         debug_share_logs: bool,
     ) -> ShareValidation {
         let job_target = ch.target_for(job_difficulty);
@@ -702,7 +696,6 @@ mod tests {
             job,
             job_difficulty,
             now_ms,
-            ext_0x0002_negotiated,
             debug_share_logs,
         )
     }
@@ -983,7 +976,6 @@ mod tests {
                 easy_diff(),
                 0,
                 false,
-                false,
             );
             for out in [std_out, ext_out] {
                 match (out, accepted) {
@@ -1053,15 +1045,7 @@ mod tests {
     fn extended_accepts_easy_share() {
         let mut ch = ext_channel();
         let job = ext_job([0xCC; 32], 0x1d00_ffff);
-        let out = validate_ext(
-            &mut ch,
-            &ext_submission(),
-            &job,
-            easy_diff(),
-            0,
-            false,
-            false,
-        );
+        let out = validate_ext(&mut ch, &ext_submission(), &job, easy_diff(), 0, false);
         match out {
             ShareValidation::Accepted(a) => {
                 assert!(!a.is_block_candidate);
@@ -1081,15 +1065,7 @@ mod tests {
     fn extended_block_candidate_uses_per_job_pinned_n_bits() {
         let mut ch = ext_channel();
         let job = ext_job([0xCC; 32], TRIVIAL_N_BITS);
-        let out = validate_ext(
-            &mut ch,
-            &ext_submission(),
-            &job,
-            easy_diff(),
-            0,
-            false,
-            false,
-        );
+        let out = validate_ext(&mut ch, &ext_submission(), &job, easy_diff(), 0, false);
         match out {
             ShareValidation::Accepted(a) => {
                 assert!(
@@ -1109,9 +1085,9 @@ mod tests {
         let mut ch = ext_channel();
         let job = ext_job([0xCC; 32], 0x1d00_ffff);
         let mut sub = ext_submission();
-        let _ = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false, false);
+        let _ = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false);
         // Same header → duplicate.
-        let dup = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false, false);
+        let dup = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false);
         assert!(matches!(
             dup,
             ShareValidation::Rejected(ShareReject {
@@ -1121,7 +1097,7 @@ mod tests {
         ));
         // Different extranonce → fresh.
         sub.extranonce = SmallVec::from_slice(&[0x22; 8]);
-        let fresh = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false, false);
+        let fresh = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false);
         assert!(matches!(fresh, ShareValidation::Accepted(_)));
     }
 
@@ -1137,7 +1113,6 @@ mod tests {
             &job,
             easy_diff(), // Way past 5 s grace.
             1_000_000,
-            false,
             false,
         );
         match out {
@@ -1156,7 +1131,7 @@ mod tests {
         let job = ext_job([0xCC; 32], 0x1d00_ffff);
         let mut sub = ext_submission();
         sub.extranonce = SmallVec::from_slice(&[0x11; 7]); // expected 8, got 7
-        let out = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false, false);
+        let out = validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false);
         match out {
             ShareValidation::Rejected(r) => {
                 assert_eq!(r.reason, RejectReason::BadExtranonceSize);
@@ -1167,99 +1142,19 @@ mod tests {
         assert_eq!(ch.seen_shares.len(), 0, "no dedup write on reject");
     }
 
-    // ── ext 0x0002 Worker-ID TLV resolution in validate_submit_extended ──
-
-    fn worker_id_tlvs(user_identity: &str) -> Vec<stratum_core::parsers_sv2::Tlv> {
-        vec![stratum_core::parsers_sv2::Tlv::new(
-            crate::extensions::SV2_EXTENSION_TYPE_WORKER_ID,
-            crate::extensions::SV2_FIELD_TYPE_USER_IDENTITY,
-            user_identity.as_bytes().to_vec(),
-        )
-        .unwrap()]
-    }
-
-    /// ext 0x0002 negotiated + valid TLV: the TLV names the worker.
+    /// The worker an ext 0x0002 TLV names reaches the accepted share; without
+    /// one the share keeps the channel's worker.
     #[test]
-    fn ext_0x0002_tlv_present_when_negotiated_sets_effective_worker_name() {
-        let mut ch = ext_channel();
-        let job = ext_job([0xCC; 32], 0x1d00_ffff);
-        let mut sub = ext_submission();
-        sub.tlvs = worker_id_tlvs("Worker_001");
-
-        let out = validate_ext(
-            &mut ch,
-            &sub,
-            &job,
-            easy_diff(),
-            0,
-            true, // ext 0x0002 negotiated
-            false,
-        );
-        match out {
-            ShareValidation::Accepted(a) => {
-                assert_eq!(
-                    a.effective_worker_name.as_deref(),
-                    Some("Worker_001"),
-                    "negotiated + valid TLV must surface the TLV worker name"
-                );
+    fn the_tlv_worker_name_becomes_the_effective_worker_name() {
+        for name in [Some("Worker_001".to_string()), None] {
+            let mut ch = ext_channel();
+            let job = ext_job([0xCC; 32], 0x1d00_ffff);
+            let mut sub = ext_submission();
+            sub.tlv_worker_name = name.clone();
+            match validate_ext(&mut ch, &sub, &job, easy_diff(), 0, false) {
+                ShareValidation::Accepted(a) => assert_eq!(a.effective_worker_name, name),
+                _ => panic!("expected Accept"),
             }
-            _ => panic!("expected Accept"),
-        }
-    }
-
-    /// ext 0x0002 not negotiated: the TLV is ignored (ext 0x0002/Behavior
-    /// Based on Negotiation).
-    #[test]
-    fn ext_0x0002_tlv_present_when_not_negotiated_is_ignored() {
-        let mut ch = ext_channel();
-        let job = ext_job([0xCC; 32], 0x1d00_ffff);
-        let mut sub = ext_submission();
-        sub.tlvs = worker_id_tlvs("Worker_001");
-
-        let out = validate_ext(
-            &mut ch,
-            &sub,
-            &job,
-            easy_diff(),
-            0,
-            false, // ext 0x0002 NOT negotiated
-            false,
-        );
-        match out {
-            ShareValidation::Accepted(a) => {
-                assert!(
-                    a.effective_worker_name.is_none(),
-                    "non-negotiated TLV must be silently dropped (ext 0x0002/Behavior Based on Negotiation)"
-                );
-            }
-            _ => panic!("expected Accept"),
-        }
-    }
-
-    /// ext 0x0002 negotiated without a TLV: falls back to the channel default.
-    #[test]
-    fn ext_0x0002_negotiated_no_tlv_falls_back_to_channel_default() {
-        let mut ch = ext_channel();
-        let job = ext_job([0xCC; 32], 0x1d00_ffff);
-        let sub = ext_submission(); // tlvs is empty.
-
-        let out = validate_ext(
-            &mut ch,
-            &sub,
-            &job,
-            easy_diff(),
-            0,
-            true, // ext 0x0002 negotiated
-            false,
-        );
-        match out {
-            ShareValidation::Accepted(a) => {
-                assert!(
-                    a.effective_worker_name.is_none(),
-                    "negotiated + missing TLV must fall back to channel-default"
-                );
-            }
-            _ => panic!("expected Accept"),
         }
     }
 
@@ -1272,27 +1167,19 @@ mod tests {
         let sub = ext_submission();
         let mut job = ext_job([0xCC; 32], 0x1d00_ffff);
         let mut ch = ext_channel();
-        let first = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false, false);
+        let first = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false);
         assert!(matches!(first, ShareValidation::Accepted(_)));
 
         job.retired_at = Some(2_000);
         ch.seen_shares
             .on_tip(&[0xEE; 32], 2_000, &LifecycleConfig::DEFAULT);
-        let replay = validate_ext(&mut ch, &sub, &job, easy_diff(), 3_000, false, false);
+        let replay = validate_ext(&mut ch, &sub, &job, easy_diff(), 3_000, false);
         match replay {
             ShareValidation::Rejected(r) => assert_eq!(r.reason, RejectReason::DuplicateShare),
             ShareValidation::Accepted(_) => panic!("replayed share credited twice"),
         }
 
-        let control = validate_ext(
-            &mut ext_channel(),
-            &sub,
-            &job,
-            easy_diff(),
-            3_000,
-            false,
-            false,
-        );
+        let control = validate_ext(&mut ext_channel(), &sub, &job, easy_diff(), 3_000, false);
         match control {
             ShareValidation::Accepted(_) => {}
             ShareValidation::Rejected(r) => panic!("control must be creditable, got {r:?}"),
@@ -1306,11 +1193,11 @@ mod tests {
         let job = ext_job([0xCC; 32], 0x1d00_ffff);
         let mut ch = ext_channel();
         let mut sub = ext_submission();
-        let first = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false, false);
+        let first = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false);
         assert!(matches!(first, ShareValidation::Accepted(_)));
 
         sub.job_id = 8;
-        let again = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false, false);
+        let again = validate_ext(&mut ch, &sub, &job, easy_diff(), 1_000, false);
         match again {
             ShareValidation::Rejected(r) => assert_eq!(r.reason, RejectReason::DuplicateShare),
             ShareValidation::Accepted(_) => panic!("same work credited under a second job id"),
@@ -1368,7 +1255,7 @@ mod tests {
                 ntime,
                 ..ext_submission()
             };
-            let out = validate_ext(&mut ext_channel(), &sub, &job, easy_diff(), 0, false, false);
+            let out = validate_ext(&mut ext_channel(), &sub, &job, easy_diff(), 0, false);
             match (out, accepted) {
                 (ShareValidation::Accepted(_), true) => {}
                 (ShareValidation::Rejected(r), false) => {
@@ -1448,7 +1335,6 @@ mod tests {
             easy_diff(),
             0,
             false,
-            false,
         );
         assert_eq!(reason(&out), RejectReason::BadExtranonceSize);
 
@@ -1459,7 +1345,6 @@ mod tests {
             &job,
             easy_diff(),
             1_000_000,
-            false,
             false,
         );
         assert_eq!(reason(&out), RejectReason::StaleShare);
@@ -1477,7 +1362,6 @@ mod tests {
             &job,
             Difficulty(1e20), // impossible job target
             0,
-            false,
             false,
         );
         assert_eq!(reason(&out), RejectReason::DifficultyTooLow);
@@ -1518,7 +1402,7 @@ mod tests {
                 ..ext_submission()
             },
         ] {
-            let out = validate_ext(&mut ch, &bad, &job, easy_diff(), 0, false, false);
+            let out = validate_ext(&mut ch, &bad, &job, easy_diff(), 0, false);
             assert!(matches!(out, ShareValidation::Rejected(_)), "precondition");
             assert_eq!(ch.seen_shares.len(), 0);
         }

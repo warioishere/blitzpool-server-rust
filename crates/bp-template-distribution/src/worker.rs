@@ -72,7 +72,6 @@ fn run_thread(
     ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     let socket_path: PathBuf = config.socket_path.clone();
-    let bitcoin_core_version = config.bitcoin_core_version;
     // The reservation in force: seeded from config, replaced by every
     // `SetCoinbaseConstraints`, and the one each (re)connect advertises, so a
     // bitcoind restart keeps a raised reservation. Single-threaded worker.
@@ -119,7 +118,6 @@ fn run_thread(
                 async_channel::unbounded::<TemplateDistributionOwned>();
 
             let tdp = match tdp_runtime::new(
-                bitcoin_core_version,
                 &socket_path,
                 fee_threshold,
                 min_interval,

@@ -321,7 +321,7 @@ async fn connect_and_setup(
     let miner_socket = TcpStream::connect(addr).await.expect("connect to server");
     miner_socket.set_nodelay(true).ok();
     let pub_key: Secp256k1PublicKey = SRI_TEST_PUB.parse().expect("parse pub key");
-    let noise = connect_with_noise(miner_socket, Some(pub_key))
+    let noise = connect_with_noise(miner_socket, pub_key)
         .await
         .expect("noise handshake (initiator)");
     let (mut reader, mut writer) = noise.into_split();

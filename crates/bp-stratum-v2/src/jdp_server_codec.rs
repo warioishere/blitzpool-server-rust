@@ -23,7 +23,7 @@ use stratum_core::parsers_sv2::{
 use crate::codec_common::{
     bytes_to_32, decode_request_extensions, decode_setup_connection, request_extensions_error,
     request_extensions_success, setup_connection_error, setup_connection_success, str0255,
-    token_from_bytes, utf8_from_bytes, CodecError, SetupConnectionInput,
+    token_from_bytes, CodecError, SetupConnectionInput,
 };
 use crate::extensions::RequestExtensions as LocalRequestExtensions;
 use crate::jdp::client::{
@@ -51,7 +51,7 @@ pub const EXT_0X0003_MSG_TYPE_SET_PAYOUT_DISTRIBUTION: u8 = 0x00;
 pub fn decode_jdp_inbound(msg: AnyMessage<'_>) -> Result<Option<InboundJdpFrame>, CodecError> {
     match msg {
         AnyMessage::Common(CommonMessages::SetupConnection(m)) => Ok(Some(
-            InboundJdpFrame::SetupConnection(decode_setup_connection(m)?),
+            InboundJdpFrame::SetupConnection(decode_setup_connection(m)),
         )),
         AnyMessage::Extensions(Extensions::ExtensionsNegotiation(
             ExtensionsNegotiation::RequestExtensions(m),
@@ -90,7 +90,7 @@ fn decode_allocate(
 ) -> Result<AllocateMiningJobTokenInput, CodecError> {
     Ok(AllocateMiningJobTokenInput {
         request_id: m.request_id,
-        user_identifier: utf8_from_bytes(m.user_identifier.as_bytes())?,
+        user_identifier: m.user_identifier.as_str().to_string(),
     })
 }
 
@@ -430,7 +430,7 @@ mod tests {
         match msg {
             AnyMessageOwned::JobDeclaration(JobDeclarationOwned::DeclareMiningJobError(s)) => {
                 assert_eq!(
-                    utf8_from_bytes(s.error_code.as_bytes()).unwrap(),
+                    s.error_code.as_str().to_string(),
                     "invalid-mining-job-token"
                 );
                 assert_eq!(s.error_details.as_bytes(), b"token expired");

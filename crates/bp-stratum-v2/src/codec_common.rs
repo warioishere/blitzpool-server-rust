@@ -37,10 +37,6 @@ pub enum CodecError {
     /// length mismatch on a fixed-size byte field.
     #[error("conversion: {0}")]
     Conversion(String),
-    /// A miner-supplied string failed UTF-8 validation. Caller
-    /// reports + drops, so downstream string handling only sees valid UTF-8.
-    #[error("invalid UTF-8: {0}")]
-    InvalidUtf8(String),
 }
 
 /// The SV2 name of a message, for the wrong-sub-protocol error.
@@ -125,12 +121,6 @@ pub(crate) async fn write_raw_frame(
 }
 
 // ── Wire primitives ─────────────────────────────────────────────────
-
-pub(crate) fn utf8_from_bytes(b: &[u8]) -> Result<String, CodecError> {
-    std::str::from_utf8(b)
-        .map(|s| s.to_string())
-        .map_err(|e| CodecError::InvalidUtf8(e.to_string()))
-}
 
 pub(crate) fn bytes_to_32(b: &[u8]) -> Result<[u8; 32], CodecError> {
     if b.len() != 32 {
@@ -241,22 +231,37 @@ pub fn negotiate_extensions(requested: &[u16], offers: impl Fn(u16) -> bool) -> 
     }
 }
 
-/// The unused string fields are still checked: a non-UTF-8 one refuses the
-/// connection setup.
-pub(crate) fn decode_setup_connection(
-    m: SetupConnection<'_>,
-) -> Result<SetupConnectionInput, CodecError> {
-    let vendor = utf8_from_bytes(m.vendor.as_bytes())?;
-    utf8_from_bytes(m.firmware.as_bytes())?;
-    utf8_from_bytes(m.hardware_version.as_bytes())?;
-    utf8_from_bytes(m.device_id.as_bytes())?;
-    Ok(SetupConnectionInput {
-        protocol: m.protocol as u8,
+/// Makes a `SetupConnection` payload with a non-ASCII `vendor` pass the parser,
+/// and returns that vendor. `STR0_255` allows printable ASCII only, but the
+/// NerdOCTAXE-γ and NerdHaxe-γ firmware sends its device name, and the pool
+/// uses the field for nothing but the recorded user agent. Every other field
+/// keeps the rule, and so does a vendor that is not UTF-8.
+pub(crate) fn admit_non_ascii_vendor(payload: &mut [u8]) -> Option<String> {
+    // protocol U8, min_version U16, max_version U16, flags U32
+    const ENDPOINT_HOST: usize = 9;
+    let host_len = usize::from(*payload.get(ENDPOINT_HOST)?);
+    // endpoint_host with its length byte, endpoint_port U16
+    let vendor_at = ENDPOINT_HOST + 1 + host_len + 2;
+    let vendor_len = usize::from(*payload.get(vendor_at)?);
+    let bytes = payload.get_mut(vendor_at + 1..vendor_at + 1 + vendor_len)?;
+    if bytes.is_ascii() {
+        return None;
+    }
+    let vendor = std::str::from_utf8(bytes).ok()?.to_string();
+    for byte in bytes.iter_mut().filter(|b| !b.is_ascii()) {
+        *byte = b'?';
+    }
+    Some(vendor)
+}
+
+pub(crate) fn decode_setup_connection(m: SetupConnection<'_>) -> SetupConnectionInput {
+    SetupConnectionInput {
+        protocol: m.protocol.into(),
         min_version: m.min_version,
         max_version: m.max_version,
         flags: m.flags,
-        vendor,
-    })
+        vendor: m.vendor.as_str().to_string(),
+    }
 }
 
 pub(crate) fn decode_request_extensions(m: Sv2RequestExtensions<'_>) -> RequestExtensions {
@@ -326,6 +331,83 @@ pub(crate) fn request_extensions_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stratum_core::binary_sv2::from_bytes;
+
+    /// A `SetupConnection` payload with these string fields, written by hand:
+    /// `STR0_255` itself refuses to carry a non-ASCII byte.
+    fn setup_payload(host: &[u8], vendor: &[u8], firmware: &[u8]) -> Vec<u8> {
+        let mut payload = vec![0, 2, 0, 2, 0, 0, 0, 0, 0];
+        let mut text = |field: &[u8], port: &[u8]| {
+            payload.push(field.len() as u8);
+            payload.extend_from_slice(field);
+            payload.extend_from_slice(port);
+        };
+        text(host, &3333u16.to_le_bytes());
+        text(vendor, &[]);
+        text(b"BM1370", &[]);
+        text(firmware, &[]);
+        text(b"dev-1", &[]);
+        payload
+    }
+
+    #[test]
+    fn a_non_ascii_vendor_is_admitted_and_returned_as_sent() {
+        let vendor = "NerdOCTAXE-γ";
+        let original = setup_payload(b"pool.example", vendor.as_bytes(), b"v1.0");
+        assert!(
+            from_bytes::<SetupConnection>(&mut original.clone()).is_err(),
+            "precondition: the parser refuses the vendor"
+        );
+
+        let mut payload = original.clone();
+        assert_eq!(
+            admit_non_ascii_vendor(&mut payload).as_deref(),
+            Some(vendor)
+        );
+        let parsed: SetupConnection = from_bytes(&mut payload).expect("parses");
+        assert_eq!(parsed.vendor.as_str(), "NerdOCTAXE-??");
+        assert_eq!(parsed.endpoint_host.as_str(), "pool.example");
+        assert_eq!(parsed.endpoint_port, 3333);
+        assert_eq!(parsed.firmware.as_str(), "v1.0");
+        assert_eq!(parsed.device_id.as_str(), "dev-1");
+    }
+
+    /// Anything but a UTF-8 vendor with a non-ASCII character is left as it
+    /// is, for the parser to judge.
+    #[test]
+    fn everything_but_a_non_ascii_vendor_is_left_to_the_parser() {
+        let refused = [
+            setup_payload("pööl".as_bytes(), b"bitaxe", b"v1.0"),
+            setup_payload(b"pool", b"bitaxe", "v1.0-γ".as_bytes()),
+            setup_payload(b"pool", &[0xFF, 0xFE], b"v1.0"),
+            setup_payload(b"pool", b"bit\naxe", b"v1.0"),
+        ];
+        let accepted = setup_payload(b"pool", b"bitaxe", b"v1.0");
+        for (payload, parses) in refused
+            .iter()
+            .map(|p| (p, false))
+            .chain([(&accepted, true)])
+        {
+            let mut admitted = payload.clone();
+            assert_eq!(admit_non_ascii_vendor(&mut admitted), None);
+            assert_eq!(&admitted, payload, "must not be rewritten");
+            assert_eq!(from_bytes::<SetupConnection>(&mut admitted).is_ok(), parses);
+        }
+    }
+
+    /// The lengths are the peer's: a payload cut anywhere is left alone.
+    #[test]
+    fn a_truncated_setup_connection_does_not_panic() {
+        let full = setup_payload(b"pool", "NerdHaxe-γ".as_bytes(), b"v1.0");
+        let vendor_end = 9 + 1 + 4 + 2 + 1 + "NerdHaxe-γ".len();
+        for len in 0..vendor_end {
+            assert_eq!(
+                admit_non_ascii_vendor(&mut full[..len].to_vec()),
+                None,
+                "{len}"
+            );
+        }
+    }
 
     fn setup(protocol: u8, min_version: u16, max_version: u16) -> SetupConnectionInput {
         SetupConnectionInput {

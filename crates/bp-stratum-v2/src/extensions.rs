@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Wire codecs for SV2 extensions 0x0001 ([`RequestExtensions`]), 0x0002
-//! ([`parse_worker_id_tlv`]) and 0x0003 ([`SetPayoutDistribution`]).
+//! ([`share_worker_name`]) and 0x0003 ([`SetPayoutDistribution`]).
 //! **TLV headers are little-endian**, as SV2 Overview/Stratum V2 TLV Encoding Model
 //! types them U16/U8; the spec's big-endian `00 02` examples are taken as the error.
 
 // ── Spec constants ─────────────────────────────────────────────────
 
 pub const SV2_EXTENSION_TYPE_WORKER_ID: u16 = 0x0002;
-
-pub const SV2_FIELD_TYPE_USER_IDENTITY: u8 = 0x01;
-
-/// ext 0x0002/TLV Format for user_identity.
-pub const SV2_USER_IDENTITY_MAX_BYTES: usize = 32;
 
 pub const SV2_EXTENSION_TYPE_NON_CUSTODIAL_PAYOUTS: u16 = 0x0003;
 
@@ -219,35 +214,23 @@ pub fn encode_distribution_id_tlv(distribution_id: u64) -> Vec<u8> {
 
 // ── 0x0002 Worker-ID TLV ───────────────────────────────────────────
 
-/// The `user_identity` of the first Worker-ID TLV. A malformed one yields
-/// `None`, so the share falls back to the channel's worker instead of failing.
-pub fn parse_worker_id_tlv(tlvs: &[stratum_core::parsers_sv2::Tlv]) -> Option<&str> {
-    let tlv = tlvs.iter().find(|tlv| {
-        tlv.r#type.extension_type == SV2_EXTENSION_TYPE_WORKER_ID
-            && tlv.r#type.field_type == SV2_FIELD_TYPE_USER_IDENTITY
-    })?;
-    if tlv.value.is_empty() || tlv.value.len() > SV2_USER_IDENTITY_MAX_BYTES {
-        return None;
-    }
-    std::str::from_utf8(&tlv.value).ok()
-}
-
 /// The worker a share's Worker-ID TLV names, or `None` to keep the channel's.
 /// The address prefix is ignored: the share stays booked to the channel's
-/// address, the TLV only renames the worker.
-pub fn resolve_share_worker_name_from_tlv(
-    tlvs: &[stratum_core::parsers_sv2::Tlv],
-    ext_0x0002_negotiated: bool,
-) -> Option<String> {
-    if !ext_0x0002_negotiated {
-        return None;
-    }
-    let worker = match bp_common::split_user_identity(parse_worker_id_tlv(tlvs)?) {
+/// address, the TLV only renames the worker. `Err` on a `user_identity` the
+/// extension does not allow (over 32 bytes, not printable ASCII): the message
+/// is malformed.
+pub fn share_worker_name(
+    tlvs: Option<&[stratum_core::parsers_sv2::Tlv]>,
+) -> Result<Option<String>, stratum_core::parsers_sv2::ParserError> {
+    let Some(identity) = stratum_apps::utils::user_identity::user_identity_from_tlvs(tlvs)? else {
+        return Ok(None);
+    };
+    let worker = match bp_common::split_user_identity(identity.as_str()) {
         (bare, None) => bare,
         (_prefix, Some(worker)) => worker,
     };
     let worker = bp_common::clean_worker_name(worker);
-    (!worker.is_empty()).then_some(worker)
+    Ok((!worker.is_empty()).then_some(worker))
 }
 
 #[cfg(test)]
@@ -356,13 +339,12 @@ mod tests {
 
     use stratum_core::parsers_sv2::Tlv;
 
-    fn worker_tlv(user_identity: &str) -> Tlv {
-        Tlv::new(
-            SV2_EXTENSION_TYPE_WORKER_ID,
-            SV2_FIELD_TYPE_USER_IDENTITY,
-            user_identity.as_bytes().to_vec(),
-        )
-        .unwrap()
+    fn worker_tlv(user_identity: &[u8]) -> Tlv {
+        Tlv::new(SV2_EXTENSION_TYPE_WORKER_ID, 0x01, user_identity.to_vec()).unwrap()
+    }
+
+    fn worker_name(user_identity: &str) -> Option<String> {
+        share_worker_name(Some(&[worker_tlv(user_identity.as_bytes())])).expect("valid TLV")
     }
 
     /// The TLV header is LE; see the module doc for the spec's BE example.
@@ -371,115 +353,61 @@ mod tests {
         let wire = hex::decode("0200010a00576f726b65725f303031").unwrap();
         let parsed = Tlv::decode(&wire).expect("reference decode");
         assert_eq!(
-            parse_worker_id_tlv(std::slice::from_ref(&parsed)),
+            share_worker_name(Some(&[parsed])).unwrap().as_deref(),
             Some("Worker_001")
         );
     }
 
     #[test]
-    fn worker_id_tlv_roundtrips_utf8() {
-        assert_eq!(
-            parse_worker_id_tlv(&[worker_tlv("rig.€42")]),
-            Some("rig.€42")
-        );
+    fn a_malformed_worker_id_tlv_is_an_error() {
+        for bad in [
+            "A".repeat(33).as_bytes(),
+            "rig.€42".as_bytes(),
+            b"rig\n1",
+            &[0xFF, 0xFE],
+        ] {
+            assert!(
+                share_worker_name(Some(&[worker_tlv(bad)])).is_err(),
+                "{bad:?}"
+            );
+        }
+        let longest = "A".repeat(32);
+        assert_eq!(worker_name(&longest), Some(longest));
     }
 
     #[test]
-    fn worker_id_tlv_parser_rejects_malformed_values() {
-        assert_eq!(parse_worker_id_tlv(&[worker_tlv("")]), None);
-        assert_eq!(parse_worker_id_tlv(&[worker_tlv(&"A".repeat(33))]), None);
-        assert_eq!(
-            parse_worker_id_tlv(&[worker_tlv(&"A".repeat(32))]),
-            Some("A".repeat(32).as_str())
-        );
-        let not_utf8 = Tlv::new(
-            SV2_EXTENSION_TYPE_WORKER_ID,
-            SV2_FIELD_TYPE_USER_IDENTITY,
-            vec![0xFF, 0xFE],
-        )
-        .unwrap();
-        assert_eq!(parse_worker_id_tlv(&[not_utf8]), None);
+    fn no_worker_id_tlv_keeps_the_channels_worker() {
+        let unknown = Tlv::new(0x0099, 0x01, vec![0x42]).unwrap();
+        assert_eq!(share_worker_name(None).unwrap(), None);
+        assert_eq!(share_worker_name(Some(&[unknown])).unwrap(), None);
     }
 
     #[test]
-    fn worker_id_tlv_returns_none_when_absent() {
-        assert_eq!(parse_worker_id_tlv(&[]), None);
-        assert_eq!(
-            parse_worker_id_tlv(&[Tlv::new(0x0099, 0x01, vec![0x42]).unwrap()]),
-            None
-        );
-    }
-
-    #[test]
-    fn worker_id_tlv_skips_unknown_leading_tlvs() {
+    fn a_worker_id_tlv_is_found_among_others() {
         let unknown = Tlv::new(0x0099, 0x01, vec![0; 4]).unwrap();
         assert_eq!(
-            parse_worker_id_tlv(&[unknown, worker_tlv("rig42")]),
-            Some("rig42")
+            share_worker_name(Some(&[unknown, worker_tlv(b"rig42")])).unwrap(),
+            Some("rig42".to_string())
         );
     }
 
-    // ── resolve_share_worker_name_from_tlv ─────────────────────────
-
-    /// A Worker-ID TLV is cleaned like a channel's worker name; one of
-    /// nothing but control characters keeps the channel's worker.
+    /// A TLV naming another address only renames the worker; one that names no
+    /// worker keeps the channel's.
     #[test]
-    fn a_worker_id_tlv_name_is_cleaned() {
-        assert_eq!(
-            resolve_share_worker_name_from_tlv(&[worker_tlv("addr.rig\n1")], true).as_deref(),
-            Some("rig1")
-        );
-        assert_eq!(
-            resolve_share_worker_name_from_tlv(&[worker_tlv("\r\n")], true),
-            None
-        );
-    }
-
-    fn resolve(user_identity: &str, negotiated: bool) -> Option<String> {
-        resolve_share_worker_name_from_tlv(&[worker_tlv(user_identity)], negotiated)
-    }
-
-    #[test]
-    fn resolve_returns_default_when_not_negotiated() {
-        assert_eq!(resolve("hacker.evil", false), None);
-    }
-
-    #[test]
-    fn resolve_returns_default_when_no_tlv() {
-        assert_eq!(resolve_share_worker_name_from_tlv(&[], true), None);
-    }
-
-    #[test]
-    fn resolve_accepts_bare_worker() {
-        assert_eq!(resolve("rig42", true).as_deref(), Some("rig42"));
-    }
-
-    #[test]
-    fn resolve_accepts_address_worker_form() {
-        assert_eq!(resolve("addr1.rig42", true).as_deref(), Some("rig42"));
-    }
-
-    /// A TLV naming another address only renames the worker.
-    #[test]
-    fn resolve_strips_any_address_prefix() {
-        assert_eq!(resolve("addr2.victim", true).as_deref(), Some("victim"));
-    }
-
-    #[test]
-    fn resolve_handles_trailing_dot() {
-        assert_eq!(resolve("addr1.", true), None);
-    }
-
-    #[test]
-    fn resolve_preserves_nested_dots() {
-        assert_eq!(
-            resolve("addr1.farm.rig5", true).as_deref(),
-            Some("farm.rig5")
-        );
-    }
-
-    #[test]
-    fn resolve_malformed_tlv_keeps_channel_worker() {
-        assert_eq!(resolve(&"x".repeat(33), true), None);
+    fn a_worker_id_tlv_names_the_worker_after_any_address_prefix() {
+        for (user_identity, worker) in [
+            ("rig42", Some("rig42")),
+            ("addr1.rig42", Some("rig42")),
+            ("addr2.victim", Some("victim")),
+            ("addr1.farm.rig5", Some("farm.rig5")),
+            ("addr1.", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                worker_name(user_identity).as_deref(),
+                worker,
+                "{user_identity:?}"
+            );
+        }
     }
 }

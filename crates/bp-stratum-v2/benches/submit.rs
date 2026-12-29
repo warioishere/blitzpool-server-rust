@@ -99,7 +99,7 @@ fn ext_submission(nonce: u32) -> SubmitSharesExtendedInput {
         version: 0x2000_0000,
         ntime: 0x6500_0001,
         extranonce: ExtranonceBytes::from_slice(&[0x11; 8]),
-        tlvs: Vec::new(),
+        tlv_worker_name: None,
     }
 }
 
@@ -119,7 +119,6 @@ fn run_validate(channel: &mut ChannelState, sub: &SubmitSharesExtendedInput, job
         job,
         job.difficulty,
         1_000,
-        false,
         false,
     );
     // Every measurement here is of an accepted share; a reject would time and

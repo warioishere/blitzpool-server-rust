@@ -131,7 +131,7 @@ impl TemplateUpdate {
             TemplateDistributionOwned::RequestTransactionDataError(e) => Some(
                 Self::RequestTransactionDataError(RequestTransactionDataError {
                     template_id: e.template_id,
-                    error_code: e.error_code.as_utf8_or_hex(),
+                    error_code: e.error_code.as_str().to_string(),
                 }),
             ),
             TemplateDistributionOwned::CoinbaseOutputConstraints(_)

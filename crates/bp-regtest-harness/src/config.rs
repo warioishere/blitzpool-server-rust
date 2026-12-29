@@ -28,10 +28,9 @@ const CANDIDATE_PREFIXES: &[&str] = &[
     "~/bitcoin-32.0",
 ];
 
-/// Lowest bitcoin-core major version the harness can drive. The pool's IPC
-/// clients speak the v32 schema by default (`bp_template_distribution::DEFAULT_BITCOIN_CORE_VERSION`),
-/// where a solved block goes through `Mining.submitBlock @7` and
-/// `submitSolution` is `@10`; checked up front to skip cleanly.
+/// Lowest bitcoin-core major version the harness drives: the regtests submit
+/// solved JDP blocks through `Mining.submitBlock`, which v31 lacks. Checked up
+/// front to skip cleanly.
 pub const MIN_BITCOIN_NODE_MAJOR: u32 = 32;
 
 /// Find a usable `bitcoin-node`. Returns `(path, found)`; when not found the
@@ -230,8 +229,8 @@ impl RegtestConfig {
 fn too_old_reason(path: &Path, major: u32) -> String {
     let path = path.display();
     format!(
-        "{path} is v{major}; the pool's IPC clients speak the \
-         v{MIN_BITCOIN_NODE_MAJOR} schema. Point {BITCOIN_NODE_PATH_ENV} at a \
+        "{path} is v{major}; the regtests need \
+         v{MIN_BITCOIN_NODE_MAJOR}. Point {BITCOIN_NODE_PATH_ENV} at a \
          v{MIN_BITCOIN_NODE_MAJOR}+ multiprocess build (that also bypasses this check, for a \
          master build whose banner cannot say which schema it speaks)"
     )
@@ -363,7 +362,7 @@ mod tests {
         let v31 = "Bitcoin Core daemon version v31.2 bitcoin-node";
         assert!(
             parse_major_version(v31).unwrap() < MIN_BITCOIN_NODE_MAJOR,
-            "a v31 node lacks the v32 IPC schema"
+            "a v31 node lacks the submitBlock the regtests use"
         );
 
         assert_eq!(
@@ -438,7 +437,7 @@ mod tests {
             "a missing binary should name the override env var: {reason}"
         );
         // A stub that really answers with a v30 banner reaches the too-old arm.
-        let hallmark = "IPC clients speak the";
+        let hallmark = "the regtests need v";
         let stub = v30_banner_stub();
         let old = RegtestConfig::default().with_bitcoin_node_path(&stub);
         assert!(

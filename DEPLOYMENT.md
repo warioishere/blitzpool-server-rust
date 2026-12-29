@@ -41,11 +41,12 @@ be merged into one process: the pool refuses to start with `front` and
     itself), or
   - your own node, Bitcoin Core 31 or 32, run as the multi-process binary
     `bitcoin-node` with an IPC socket. Plain `bitcoind` has no IPC socket and
-    does not work. Set `[tdp] bitcoin_core_version` to its major release
-    (default 32); the pool refuses to start against a node of another
-    release. With JDP and `jdp_validation_socket_path`, only 32 lets the pool
-    propagate a block a miner's JDC pushes; on 31 the JDC's own node
-    propagates it alone.
+    does not work. The pool detects the release and refuses to start against
+    any other. If a 32 node sets `rpcwhitelist`, it has to allow
+    `getnetworkinfo` and `getblockheader` to the empty user name
+    (`rpcwhitelist=:getnetworkinfo,getblockheader`). With JDP and
+    `jdp_validation_socket_path`, only 32 lets the pool propagate a block a
+    miner's JDC pushes; on 31 the JDC's own node propagates it alone.
 
 The pool gets its block templates over that IPC socket (Template Distribution
 Protocol) and uses JSON-RPC only for one-off calls.

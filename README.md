@@ -125,9 +125,8 @@ Routing on connect: **Team Mining membership → Blockparty admin address → th
 
 **[`DEPLOYMENT.md`](DEPLOYMENT.md)** sets up a working Solo pool with Docker
 Compose from [`simple-setup/`](simple-setup/README.md): the only prerequisite
-is Bitcoin Core with its IPC socket (32, or 31 with
-`[tdp] bitcoin_core_version`), and the compose file can run a 32 node
-for you. [`full-setup/`](full-setup/README.md) is the four-process layout for
+is Bitcoin Core 31 or 32 with its IPC socket, and the compose file can run a 32
+node for you. [`full-setup/`](full-setup/README.md) is the four-process layout for
 redeploying single processes. Start from
 [`blitzpool.example.toml`](blitzpool.example.toml) (Solo) and add sections from
 [`blitzpool.full.example.toml`](blitzpool.full.example.toml) to switch on PPLNS,
