@@ -6,11 +6,11 @@
 //! forbids the reqwest constructors that would bypass it.
 
 /// A `reqwest` builder with the process's TLS crypto provider installed:
-/// `ring`, the provider the rest of the dependency tree already uses.
+/// aws-lc-rs, the provider the rest of the dependency tree uses.
 #[allow(clippy::disallowed_methods)]
 pub fn client_builder() -> reqwest::ClientBuilder {
     // Err only when a provider is already installed, which is all this needs.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder()
 }
 

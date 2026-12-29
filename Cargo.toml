@@ -59,7 +59,7 @@ license = "AGPL-3.0-or-later"
 # clients). The TS port hit unbounded RSS growth on glibc and only
 # stabilised under jemalloc; we adopt the same allocator preemptively
 # so we don't re-discover the same fragmentation problem in production.
-tikv-jemallocator = "0.7"
+tikv-jemallocator = "0.8"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -90,7 +90,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 simd-json = { version = "0.17", default-features = false, features = ["serde_impl", "swar-number-parsing"] }
 bytes = "1"
 hex = "0.4"
-faster-hex = { version = "1.0", default-features = false, features = ["std"] }
+faster-hex = { version = "2", default-features = false, features = ["std"] }
 smallvec = { version = "1", features = ["union", "const_generics"] }
 parking_lot = "0.13"
 # Zero-alloc composite-key lookups (Equivalent trait) on the share hot path.
@@ -100,7 +100,7 @@ hashbrown = "0.17"
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
     "runtime-tokio",
-    "tls-rustls-ring-native-roots",
+    "tls-rustls-aws-lc-rs-native-roots",
     "macros",
     "migrate",
     "uuid",
@@ -110,10 +110,10 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 # Cache / outbound HTTP
 redis = { version = "1", default-features = false, features = ["tokio-comp", "aio", "connection-manager", "script", "streams"] }
-# No bundled crypto provider: bp-http installs ring, which the rest of the tree
-# uses, instead of the aws-lc-rs build the `rustls` feature would add.
+# No bundled crypto provider: bp-http installs aws-lc-rs, the one provider
+# sqlx and lettre are built with too.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 # HTTP server
 axum = "0.8"
@@ -126,8 +126,8 @@ clap = { version = "4", features = ["derive"] }
 
 # Metrics — `metrics` facade + Prometheus exporter (text-format /metrics
 # endpoint with histogram-bucket support). Used by `bp-metrics`.
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false, features = ["http-listener"] }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false, features = ["http-listener"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "trace", "compression-br", "compression-gzip", "compression-deflate"] }
 
@@ -193,20 +193,21 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # OS dependency. Default features OK — pulls in just `chrono`.
 chrono-tz = "0.10"
 
-# SMTP transport for the email-notification adapter. `rustls-tls` keeps
-# us off OpenSSL (the rest of the workspace uses rustls everywhere);
-# `tokio1-rustls-tls` gives us the async `tokio1` runtime adapter.
+# SMTP transport for the email-notification adapter, over rustls like the rest
+# of the workspace. `tokio1-rustls` is the async runtime adapter; the provider
+# and the roots are named one by one because `rustls-tls` would add ring.
 # `builder` enables the `Message::builder()` typed-header API.
 lettre = { version = "0.11", default-features = false, features = [
     "smtp-transport",
-    "tokio1-rustls-tls",
+    "tokio1-rustls",
+    "aws-lc-rs",
+    "webpki-roots",
     "builder",
     "hostname",
 ] }
 
 # JWT signing for FCM (RS256 with the service-account RSA key) and VAPID
-# (ES256 with the pool's P-256 key), with ring, the TLS provider already in
-# the tree.
+# (ES256 with the pool's P-256 key).
 ring = "0.17"
 aws-lc-rs = "1.19"
 rustls-pki-types = "1"
