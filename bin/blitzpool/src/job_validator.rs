@@ -29,11 +29,21 @@ const ERR_INTERNAL: &str = "internal-error";
 /// How often a boot that waits for the node says so.
 const CONNECT_REMINDER: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub(crate) struct ProductionJobValidator {
+/// Pause between two attempts to reach a node that went away.
+const RECONNECT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// One connection to the node.
+#[derive(Clone)]
+struct Link {
     requests: async_channel::Sender<JdRequest>,
     /// Cancelled once the connection ended. Requests still queued then are
     /// neither answered nor dropped, so nothing may wait on an answer alone.
     ended: CancellationToken,
+}
+
+pub(crate) struct ProductionJobValidator {
+    /// The current connection, or the last one while there is none.
+    link: Arc<Mutex<Link>>,
     /// Per session, the non-coinbase transactions of the declaration the node
     /// accepted last. One per session: they are a block's worth of memory.
     accepted_txs: Mutex<HashMap<u32, Vec<Transaction>>>,
@@ -41,21 +51,21 @@ pub(crate) struct ProductionJobValidator {
 
 impl ProductionJobValidator {
     /// Connect to bitcoin-core's job-declaration IPC; `Err` stops the boot.
-    /// The connection is not re-established: once lost, every declaration is
-    /// refused until the process restarts.
+    /// A connection lost later is re-established until `cancel` fires;
+    /// meanwhile every declaration is refused.
     pub(crate) async fn connect(
         socket_path: PathBuf,
         cancel: CancellationToken,
     ) -> Result<Arc<dyn DeclaredJobValidator>, String> {
-        let (requests, request_rx) = async_channel::unbounded();
+        let (first_link, _) = new_link(&cancel);
+        let link = Arc::new(Mutex::new(first_link));
         let (ready_tx, ready_rx) = oneshot::channel();
         let shown_path = socket_path.display().to_string();
-        let ended = cancel.child_token();
-        let worker_ended = ended.clone();
+        let worker_link = link.clone();
         // The Cap'n Proto client is `!Send`, so it gets a thread of its own.
         std::thread::Builder::new()
             .name("bp-jdp-worker".into())
-            .spawn(move || run_worker(socket_path, request_rx, worker_ended, ready_tx))
+            .spawn(move || run_worker(socket_path, worker_link, cancel, ready_tx))
             .map_err(|e| format!("cannot spawn the job-declaration worker: {e}"))?;
         // A node in initial block download answers only once it is done, which
         // can take days; without a word the boot would look stuck.
@@ -80,17 +90,27 @@ impl ProductionJobValidator {
             "jdp: declared jobs are validated against bitcoin-core (SV2 JDP/Job Declarator Server)"
         );
         Ok(Arc::new(Self {
-            requests,
-            ended,
+            link,
             accepted_txs: Mutex::default(),
         }))
     }
+
+    fn link(&self) -> Link {
+        self.link.lock().expect("link lock poisoned").clone()
+    }
+}
+
+/// A link to connect with, and the end its requests come out of.
+fn new_link(cancel: &CancellationToken) -> (Link, async_channel::Receiver<JdRequest>) {
+    let (requests, request_rx) = async_channel::unbounded();
+    let ended = cancel.child_token();
+    (Link { requests, ended }, request_rx)
 }
 
 fn run_worker(
     socket_path: PathBuf,
-    requests: async_channel::Receiver<JdRequest>,
-    ended: CancellationToken,
+    current: Arc<Mutex<Link>>,
+    cancel: CancellationToken,
     ready_tx: oneshot::Sender<Result<(), String>>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -103,34 +123,83 @@ fn run_worker(
             return;
         }
     };
-    tokio::task::LocalSet::new().block_on(&runtime, async move {
-        // `new` returns only once the runtime is ready, so its own signal adds
-        // nothing; the receiver has to live until it is sent.
-        let (bootstrapped_tx, _bootstrapped_rx) = oneshot::channel();
-        let node =
-            match jdp_runtime::new(&socket_path, requests, ended.clone(), bootstrapped_tx).await {
-                Ok(node) => node,
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e.to_string()));
-                    return;
-                }
-            };
-        match &node {
-            BitcoinCoreSv2JDP::V30X(_) | BitcoinCoreSv2JDP::V31X(_) => warn!(
-                "jdp: declared jobs are validated, but pushed solutions are NOT propagated by \
-                 the pool, only by the JDC: Bitcoin Core below 32 has no IPC submitBlock (SV2 \
-                 JDP/PushSolution)"
-            ),
-            BitcoinCoreSv2JDP::V32X(_) => {}
+    // Taken by the first outcome, which decides the boot.
+    let mut ready_tx = Some(ready_tx);
+    while !cancel.is_cancelled() {
+        // A `LocalSet` per connection: the client library ends its RPC task and
+        // closes the socket only when the set it was spawned on is dropped.
+        let boot_failed = tokio::task::LocalSet::new().block_on(
+            &runtime,
+            serve(&socket_path, &current, &cancel, &mut ready_tx),
+        );
+        if boot_failed {
+            return;
         }
-        let _ = ready_tx.send(Ok(()));
-        node.run().await;
-        ended.cancel();
+        // Built inside: a timer needs the runtime it is created on.
+        runtime.block_on(async {
+            cancel
+                .run_until_cancelled(tokio::time::sleep(RECONNECT_BACKOFF))
+                .await
+        });
+    }
+}
+
+/// One connection, from the attempt to its end. `true` when it was the first
+/// and failed.
+async fn serve(
+    socket_path: &std::path::Path,
+    current: &Mutex<Link>,
+    cancel: &CancellationToken,
+    ready_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
+) -> bool {
+    // A channel of its own per connection: a request the last one left queued
+    // has been answered as refused.
+    let (link, requests) = new_link(cancel);
+    // `new` returns only once the runtime is ready, so its own signal adds
+    // nothing; the receiver has to live until it is sent.
+    let (bootstrapped_tx, _bootstrapped_rx) = oneshot::channel();
+    let connected =
+        jdp_runtime::new(socket_path, requests, link.ended.clone(), bootstrapped_tx).await;
+    let node = match connected {
+        Ok(node) => node,
+        Err(e) => {
+            link.ended.cancel();
+            if let Some(ready_tx) = ready_tx.take() {
+                let _ = ready_tx.send(Err(e.to_string()));
+                return true;
+            }
+            warn!(error = %e, "jdp: bitcoin-core's job-declaration IPC is still away");
+            return false;
+        }
+    };
+    warn_without_submit_block(&node);
+    *current.lock().expect("link lock poisoned") = link.clone();
+    match ready_tx.take() {
+        Some(ready_tx) => {
+            let _ = ready_tx.send(Ok(()));
+        }
+        None => info!("jdp: reconnected to bitcoin-core's job-declaration IPC"),
+    }
+    node.run().await;
+    link.ended.cancel();
+    if !cancel.is_cancelled() {
         error!(
             "jdp: the job-declaration IPC connection to bitcoin-core ended — every declaration \
-             is refused until the process restarts"
+             is refused until it is back"
         );
-    });
+    }
+    false
+}
+
+fn warn_without_submit_block(node: &BitcoinCoreSv2JDP) {
+    match node {
+        BitcoinCoreSv2JDP::V30X(_) | BitcoinCoreSv2JDP::V31X(_) => warn!(
+            "jdp: declared jobs are validated, but pushed solutions are NOT propagated by \
+             the pool, only by the JDC: Bitcoin Core below 32 has no IPC submitBlock (SV2 \
+             JDP/PushSolution)"
+        ),
+        BitcoinCoreSv2JDP::V32X(_) => {}
+    }
 }
 
 #[async_trait]
@@ -159,8 +228,9 @@ impl DeclaredJobValidator for ProductionJobValidator {
             missing_txs,
             response_tx,
         };
-        let response = match self.requests.send(request).await {
-            Ok(()) => self
+        let link = self.link();
+        let response = match link.requests.send(request).await {
+            Ok(()) => link
                 .ended
                 .run_until_cancelled(response_rx)
                 .await
@@ -217,9 +287,10 @@ impl DeclaredJobValidator for ProductionJobValidator {
             return;
         }
         let block_hash = block.block_hash();
-        let queued = self.requests.send(JdRequest::PushSolution { block }).await;
+        let link = self.link();
+        let queued = link.requests.send(JdRequest::PushSolution { block }).await;
         match queued {
-            Ok(()) if !self.ended.is_cancelled() => {
+            Ok(()) if !link.ended.is_cancelled() => {
                 info!(session_id, %block_hash, "jdp: solved block queued for bitcoin-core")
             }
             _ => error!(
@@ -427,8 +498,10 @@ mod tests {
     async fn only_a_block_on_the_kept_transactions_is_submitted() {
         let (requests, submitted) = async_channel::unbounded();
         let validator = ProductionJobValidator {
-            requests,
-            ended: CancellationToken::new(),
+            link: Arc::new(Mutex::new(Link {
+                requests,
+                ended: CancellationToken::new(),
+            })),
             accepted_txs: Mutex::default(),
         };
         let kept = unrelated_transaction(1);
@@ -523,24 +596,67 @@ mod tests {
         node.shutdown().await.expect("regtest shutdown");
     }
 
-    /// A node that is gone refuses declarations instead of leaving them open.
+    /// A node that is gone refuses declarations instead of leaving them open,
+    /// and one that is back on the same socket judges them again: a block
+    /// solved then reaches its chain.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_lost_node_refuses_declarations() {
-        let Some((node, validator, _cancel)) = real_validator().await else {
+    #[allow(clippy::print_stderr)]
+    async fn a_node_restart_refuses_declarations_only_while_it_is_away() {
+        let cfg = RegtestConfig::default();
+        if !cfg.is_available() {
+            eprintln!(
+                "skipping JDP reconnect regtest — {}",
+                cfg.unavailable_reason()
+            );
             return;
+        }
+        // Owned here, so the second node takes over the chain and the socket.
+        let datadir = std::env::temp_dir().join(format!("bp-jdp-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&datadir);
+        let start = || {
+            RegtestNode::start_with(RegtestConfig::default().with_external_datadir(datadir.clone()))
         };
+        let node = start().await.expect("node start");
+        node.generate_to_self(101).await.expect("leave IBD");
+        let cancel = CancellationToken::new();
+        let validator = ProductionJobValidator::connect(node.ipc_socket_path(), cancel.clone())
+            .await
+            .expect("connect");
         let height = node.current_height().await.expect("height") + 1;
-        node.shutdown().await.expect("regtest shutdown");
-        let verdict = tokio::time::timeout(
+        node.shutdown().await.expect("node shutdown");
+
+        let away = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             declare(&validator, &coinbase(height), &[], None),
         )
         .await
         .expect("an answer");
+
+        let node = start().await.expect("node restart");
+        // A fresh block ends the node's IBD.
+        node.generate_to_self(1).await.expect("mine a block");
+        let job = coinbase(height + 1);
+        let mut back = JobVerdict::NeedsTransactions;
+        for _ in 0..60 {
+            back = declare(&validator, &job, &[], None).await;
+            if matches!(back, JobVerdict::Accepted) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let (solved, header) = solve(&node, &job).await;
+        validator.propagate_solution(1, &solved, &header).await;
+        let reached = becomes_tip(&node, &header).await;
+
+        cancel.cancel();
+        node.shutdown().await.expect("node shutdown");
+        let _ = std::fs::remove_dir_all(&datadir);
         assert!(
-            matches!(&verdict, JobVerdict::Rejected(code) if code == ERR_INTERNAL),
-            "got {verdict:?}"
+            matches!(&away, JobVerdict::Rejected(code) if code == ERR_INTERNAL),
+            "got {away:?}"
         );
+        assert!(matches!(back, JobVerdict::Accepted), "got {back:?}");
+        assert!(reached, "the solved block must become the tip");
     }
 
     /// A declaration queued when the connection ends is refused, though its
@@ -550,8 +666,10 @@ mod tests {
         let (requests, queue) = async_channel::unbounded();
         let ended = CancellationToken::new();
         let validator: Arc<dyn DeclaredJobValidator> = Arc::new(ProductionJobValidator {
-            requests,
-            ended: ended.clone(),
+            link: Arc::new(Mutex::new(Link {
+                requests,
+                ended: ended.clone(),
+            })),
             accepted_txs: Mutex::default(),
         });
         let job = coinbase(1);

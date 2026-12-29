@@ -115,6 +115,8 @@ pub(crate) async fn spawn(
         Some(socket_path) => {
             let validator = crate::job_validator::ProductionJobValidator::connect(
                 socket_path,
+                // Never cancelled: a solved block queued when the shutdown
+                // starts still gets submitted while the process winds down.
                 CancellationToken::new(),
             )
             .await
