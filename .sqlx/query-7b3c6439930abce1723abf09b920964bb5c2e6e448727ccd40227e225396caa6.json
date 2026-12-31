@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE worker_shares_entity SET \"bestDifficulty\" = 0\n           WHERE address = $1 AND \"bestDifficulty\" > 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7b3c6439930abce1723abf09b920964bb5c2e6e448727ccd40227e225396caa6"
+}

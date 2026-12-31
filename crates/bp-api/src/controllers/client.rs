@@ -9,13 +9,13 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use bp_common::AddressId;
 use bp_db::{
     find_address_settings, find_client, find_client_statistics_since_for_addresses,
     find_clients_by_address, find_worker_shares_for_address,
-    reset_address_settings_best_difficulty, WorkerSharesRow,
+    reset_address_settings_best_difficulty,
 };
 use serde::Serialize;
 
@@ -66,7 +66,6 @@ use crate::time_range::{
 };
 use axum::extract::Query;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,14 +365,30 @@ struct WorkerShareEntry {
     worker_name: String,
     total_shares: i64,
     total_rejected: i64,
+    /// Highest accepted share over all the worker's sessions, floored.
+    best_difficulty: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerSharesQuery {
+    /// Also list the workers that have no session right now.
+    #[serde(default)]
+    include_disconnected: bool,
 }
 
 async fn worker_shares(
     State(state): State<SharedState>,
     Path(address): Path<String>,
+    Query(q): Query<WorkerSharesQuery>,
 ) -> Result<JsonBytes, ApiError> {
     let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
-    let key = format!("CLIENT_WORKER_SHARES_{}", addr.as_str());
+    let include_disconnected = q.include_disconnected;
+    let key = format!(
+        "CLIENT_WORKER_SHARES_{}{}",
+        addr.as_str(),
+        if include_disconnected { "_ALL" } else { "" }
+    );
     let s = state.clone();
     let bytes = state
         .cache
@@ -381,25 +396,25 @@ async fn worker_shares(
             key,
             TtlKind::ClientWorkerShares,
             async move {
-                // The address's connected workers, each with its lifetime row
-                // if it has one, in name order.
-                let clients = find_clients_by_address(&s.pool, &addr).await?;
-                let names: BTreeSet<String> = clients.into_iter().map(|c| c.client_name).collect();
-                let mut totals: HashMap<String, WorkerSharesRow> =
-                    find_worker_shares_for_address(&s.pool, &addr)
+                // The lifetime rows in name order; a connected worker
+                // without one is not listed.
+                let mut rows = find_worker_shares_for_address(&s.pool, &addr).await?;
+                if !include_disconnected {
+                    let connected: HashSet<String> = find_clients_by_address(&s.pool, &addr)
                         .await?
                         .into_iter()
-                        .map(|row| (row.client_name.clone(), row))
+                        .map(|c| c.client_name)
                         .collect();
-                let out: Vec<WorkerShareEntry> = names
+                    rows.retain(|row| connected.contains(&row.client_name));
+                }
+                rows.sort_unstable_by(|a, b| a.client_name.cmp(&b.client_name));
+                let out: Vec<WorkerShareEntry> = rows
                     .into_iter()
-                    .filter_map(|name| {
-                        let row = totals.remove(&name)?;
-                        Some(WorkerShareEntry {
-                            worker_name: name,
-                            total_shares: row.shares as i64,
-                            total_rejected: row.rejected_shares as i64,
-                        })
+                    .map(|row| WorkerShareEntry {
+                        worker_name: row.client_name,
+                        total_shares: row.shares as i64,
+                        total_rejected: row.rejected_shares as i64,
+                        best_difficulty: row.best_difficulty.floor() as i64,
                     })
                     .collect();
                 Ok(out)
@@ -646,8 +661,8 @@ async fn reset_address(
     Path(address): Path<String>,
 ) -> Result<Json<StatusResponse>, ApiError> {
     let addr = AddressId::new(address).map_err(|_| ApiError::InvalidAddress)?;
-    // The per-address value, the notification baseline and the session
-    // bests. The public `allTimeBestDifficulty` is untouched by design.
+    // The per-address value, the notification baseline and the worker and
+    // session bests. The public `allTimeBestDifficulty` is untouched by design.
     reset_address_settings_best_difficulty(&state.pool, &addr).await?;
     invalidate_address_cache(&state, &addr).await;
     Ok(Json(StatusResponse {

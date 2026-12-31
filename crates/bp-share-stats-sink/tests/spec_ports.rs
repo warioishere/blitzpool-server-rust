@@ -112,7 +112,7 @@ async fn client_name_with_special_chars_roundtrips_through_unnest() {
             },
         );
         accs.share_totals
-            .add(addr(&format!("{prefix}{i}")), (*name).to_string(), 1.0);
+            .add(addr(&format!("{prefix}{i}")), (*name).to_string(), 1.0, 1.0);
     }
     flush_once(&pool, &accs, FlushScope::All).await;
 

@@ -95,8 +95,12 @@ async fn engine_spawn_tick_flushes_to_pg_then_shutdown_drains() {
             ..Default::default()
         },
     );
-    accs.share_totals
-        .add(addr(&format!("{prefix}miner")), "wkr".to_string(), 50.0);
+    accs.share_totals.add(
+        addr(&format!("{prefix}miner")),
+        "wkr".to_string(),
+        50.0,
+        50.0,
+    );
 
     // Poll instead of sleeping a few ticks: a loaded runner can take far
     // longer to commit.

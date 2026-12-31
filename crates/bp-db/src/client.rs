@@ -321,6 +321,8 @@ pub struct WorkerSharesRow {
     pub shares: f64,
     #[sqlx(rename = "rejectedShares")]
     pub rejected_shares: f64,
+    #[sqlx(rename = "bestDifficulty")]
+    pub best_difficulty: f64,
 }
 
 /// Every `worker_shares_entity` row of one address.
@@ -334,7 +336,8 @@ pub async fn find_worker_shares_for_address(
             address AS "address!: AddressId",
             "clientName" AS "client_name!",
             shares AS "shares!",
-            "rejectedShares" AS "rejected_shares!"
+            "rejectedShares" AS "rejected_shares!",
+            "bestDifficulty" AS "best_difficulty!"
            FROM worker_shares_entity
            WHERE address = $1"#,
         address.as_str()

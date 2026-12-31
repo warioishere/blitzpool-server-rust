@@ -21,7 +21,8 @@ pub use pool_mode_hashrate::{PoolModeHashrateAccumulator, PoolModeHashrateSnapsh
 pub use pool_rejected::{PoolRejectedAccumulator, PoolRejectedSnapshot};
 pub use pool_shares::{PoolSharesAccumulator, PoolSharesRecord, PoolSharesSnapshot};
 pub use share_totals::{
-    AddressTotalsSnapshot, ShareTotalsAccumulator, WorkerKey, WorkerTotalsSnapshot,
+    AddressTotalsSnapshot, ShareTotalsAccumulator, WorkerKey, WorkerTotalsRecord,
+    WorkerTotalsSnapshot,
 };
 
 /// A share's contribution to a slot maximum: the difficulty it solved, or

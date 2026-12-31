@@ -99,8 +99,12 @@ async fn flush_once_writes_all_six_tables_to_pg() {
             ..Default::default()
         },
     );
-    accs.share_totals
-        .add(addr(&format!("{prefix}alice")), "worker1".to_string(), 10.0);
+    accs.share_totals.add(
+        addr(&format!("{prefix}alice")),
+        "worker1".to_string(),
+        10.0,
+        4096.0,
+    );
     flush_once(&pool, &accs, FlushScope::All).await;
 
     // Pool-shares row exists with the right values.
@@ -173,8 +177,8 @@ async fn flush_once_writes_all_six_tables_to_pg() {
     assert!((addr_shares - 110.0).abs() < 0.01);
 
     // Worker shares — composite-PK insert (row didn't exist before).
-    let worker_shares: f64 = sqlx::query_scalar(
-        r#"SELECT shares FROM worker_shares_entity WHERE address = $1 AND "clientName" = $2"#,
+    let (worker_shares, worker_best): (f64, f64) = sqlx::query_as(
+        r#"SELECT shares, "bestDifficulty" FROM worker_shares_entity WHERE address = $1 AND "clientName" = $2"#,
     )
     .bind(format!("{prefix}alice"))
     .bind("worker1")
@@ -182,6 +186,7 @@ async fn flush_once_writes_all_six_tables_to_pg() {
     .await
     .expect("worker_shares row");
     assert!((worker_shares - 10.0).abs() < 0.01);
+    assert_eq!(worker_best, 4096.0, "the solved difficulty, not the credit");
 
     cleanup(&pool, slot.as_millis(), prefix).await;
 }
@@ -380,7 +385,7 @@ async fn a_failed_flush_hands_everything_back_for_the_next_one() {
         },
     );
     accs.share_totals
-        .add(alice.clone(), "rig".to_string(), 10.0);
+        .add(alice.clone(), "rig".to_string(), 10.0, 64.0);
     accs.best_difficulty.add(&alice, 64.0, Some("bitaxe"));
 
     // A closed pool fails every statement.
@@ -424,11 +429,19 @@ async fn a_failed_flush_hands_everything_back_for_the_next_one() {
     .fetch_one(&pool)
     .await
     .expect("address row written by the second flush");
+    let worker: (f64, f64) = sqlx::query_as(
+        r#"SELECT shares, "bestDifficulty" FROM worker_shares_entity WHERE address = $1"#,
+    )
+    .bind(alice.as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("worker row written by the second flush");
     cleanup(&pool, slot.as_millis(), prefix).await;
 
     assert_eq!(shares, 10.0);
     assert_eq!(accepted, 10.0);
     assert_eq!((total, best), (10.0, 64.0));
+    assert_eq!(worker, (10.0, 64.0));
 }
 
 /// A worker name with a NUL byte, which Postgres text rejects, neither

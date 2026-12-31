@@ -203,12 +203,22 @@ fn epoch_ms_to_iso(ms: i64) -> Option<String> {
 }
 
 /// Reset a miner's own best difficulty, its notification baseline and the
-/// bests of its connected sessions, so every caller leaves the same state.
+/// bests of its workers and sessions, so every caller leaves the same state.
 /// `"allTimeBestDifficulty"` (the public record) is never touched.
 pub async fn reset_address_settings_best_difficulty(
     pool: &PgPool,
     address: &AddressId,
 ) -> Result<u64, DbError> {
+    // First, because it can deadlock with the stats flush, which writes many
+    // of these rows in one statement: an error here leaves nothing half reset.
+    sqlx::query!(
+        r#"UPDATE worker_shares_entity SET "bestDifficulty" = 0
+           WHERE address = $1 AND "bestDifficulty" > 0"#,
+        address.as_str()
+    )
+    .execute(pool)
+    .await
+    .map_err(DbError::from)?;
     let now_ms: i64 = bp_common::now_ms();
     let result = sqlx::query!(
         r#"UPDATE address_settings_entity

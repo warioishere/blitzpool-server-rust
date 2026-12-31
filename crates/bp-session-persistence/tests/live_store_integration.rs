@@ -27,6 +27,7 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     for sql in [
         r#"DELETE FROM client_entity WHERE address LIKE $1"#,
         r#"DELETE FROM address_settings_entity WHERE address LIKE $1"#,
+        r#"DELETE FROM worker_shares_entity WHERE address LIKE $1"#,
     ] {
         let _ = sqlx::query(sql)
             .bind(format!("{prefix}%"))
@@ -189,10 +190,11 @@ async fn a_late_consumed_share_keeps_its_acceptance_time() {
     cleanup(&pool, prefix).await;
 }
 
-/// The shared reset zeroes the session bests of one address only; a lower
-/// share then sets the best afresh.
+/// The shared reset zeroes the session and worker bests of one address only,
+/// connected or not, and keeps the share totals; a lower share then sets the
+/// session's best afresh.
 #[tokio::test]
-async fn a_reset_zeroes_one_addresss_session_bests() {
+async fn a_reset_zeroes_one_addresss_session_and_worker_bests() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;
     };
@@ -223,6 +225,23 @@ async fn a_reset_zeroes_one_addresss_session_bests() {
         100.5,
         "precondition: the session recorded a best to reset"
     );
+    let worker_row = |address: &str, client_name: &str| bp_db::WorkerSharesUpsert {
+        address: address.to_string(),
+        client_name: client_name.to_string(),
+        delta_shares: 10.0,
+        delta_rejected_shares: 0.0,
+        best_difficulty: 543.5,
+    };
+    bp_db::bulk_upsert_worker_shares_entity(
+        &pool,
+        &[
+            worker_row(&mine, "rig1"),
+            worker_row(&mine, "gone"),
+            worker_row(&other, "rig1"),
+        ],
+    )
+    .await
+    .expect("seed worker bests");
 
     bp_db::reset_address_settings_best_difficulty(
         &pool,
@@ -240,6 +259,22 @@ async fn a_reset_zeroes_one_addresss_session_bests() {
         row_best(&pool, "sessC002").await,
         543.5,
         "another miner's best is not collateral"
+    );
+    let workers: Vec<(String, String, f64, f64)> = sqlx::query_as(
+        r#"SELECT address, "clientName", shares, "bestDifficulty" FROM worker_shares_entity
+           WHERE address LIKE $1 ORDER BY address, "clientName""#,
+    )
+    .bind(format!("{prefix}%"))
+    .fetch_all(&pool)
+    .await
+    .expect("read workers");
+    assert_eq!(
+        workers,
+        vec![
+            (mine.clone(), "gone".to_string(), 10.0, 0.0),
+            (mine.clone(), "rig1".to_string(), 10.0, 0.0),
+            (other.clone(), "rig1".to_string(), 10.0, 543.5),
+        ]
     );
 
     sink.record_accepted(share(&mine, "rig1", "sessC001", 7.25, 64.0))

@@ -208,43 +208,25 @@ async fn flush_address_settings(pool: &PgPool, accs: &Accumulators) {
     }
 }
 
-/// Accepted and rejected deltas per worker in one upsert; a failed write
-/// hands both back.
+/// Share deltas and best difficulty per worker in one upsert; a failed write
+/// hands them back.
 async fn flush_worker_totals(pool: &PgPool, accs: &Accumulators) {
     let snapshot = accs.share_totals.take_workers();
-    let rejected = accs.share_totals.take_workers_rejected();
-    if snapshot.is_empty() && rejected.is_empty() {
+    if snapshot.is_empty() {
         return;
     }
-    // A worker with only rejected shares still gets an upsert so its row exists.
-    let mut merged: HashMap<(String, String), (f64, f64)> = HashMap::new();
-    for (key, delta) in &snapshot {
-        merged
-            .entry((key.address.as_str().to_string(), key.client_name.clone()))
-            .or_default()
-            .0 += *delta;
-    }
-    for (key, delta) in &rejected {
-        merged
-            .entry((key.address.as_str().to_string(), key.client_name.clone()))
-            .or_default()
-            .1 += *delta;
-    }
-
-    let rows: Vec<WorkerSharesUpsert> = merged
-        .into_iter()
-        .map(
-            |((address, client_name), (delta_shares, delta_rejected_shares))| WorkerSharesUpsert {
-                address,
-                client_name,
-                delta_shares,
-                delta_rejected_shares,
-            },
-        )
+    let rows: Vec<WorkerSharesUpsert> = snapshot
+        .iter()
+        .map(|(key, rec)| WorkerSharesUpsert {
+            address: key.address.as_str().to_string(),
+            client_name: key.client_name.clone(),
+            delta_shares: rec.shares,
+            delta_rejected_shares: rec.rejected_shares,
+            best_difficulty: rec.best_difficulty,
+        })
         .collect();
     if let Err(e) = bulk_upsert_worker_shares_entity(pool, &rows).await {
         warn!(error = %e, "worker_shares_entity flush failed");
         accs.share_totals.restore_workers(snapshot);
-        accs.share_totals.restore_workers_rejected(rejected);
     }
 }

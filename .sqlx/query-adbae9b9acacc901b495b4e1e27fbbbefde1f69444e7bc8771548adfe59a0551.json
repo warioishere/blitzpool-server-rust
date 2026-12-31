@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n            address AS \"address!: AddressId\",\n            \"clientName\" AS \"client_name!\",\n            shares AS \"shares!\",\n            \"rejectedShares\" AS \"rejected_shares!\"\n           FROM worker_shares_entity\n           WHERE address = $1",
+  "query": "SELECT\n            address AS \"address!: AddressId\",\n            \"clientName\" AS \"client_name!\",\n            shares AS \"shares!\",\n            \"rejectedShares\" AS \"rejected_shares!\",\n            \"bestDifficulty\" AS \"best_difficulty!\"\n           FROM worker_shares_entity\n           WHERE address = $1",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "rejectedShares"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "best_difficulty!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "worker_shares_entity",
+            "name": "bestDifficulty"
+          }
+        }
       }
     ],
     "parameters": {
@@ -57,8 +68,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "c6d3fc02eb82f7ad8f61c484e4b3179775721983fc4d21b862e2127dcb1c770b"
+  "hash": "adbae9b9acacc901b495b4e1e27fbbbefde1f69444e7bc8771548adfe59a0551"
 }

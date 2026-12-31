@@ -16,7 +16,7 @@ pub use accumulator::{
     ClientStatisticsRecord, ClientStatisticsSnapshot, PoolModeHashrateAccumulator,
     PoolModeHashrateSnapshot, PoolRejectedAccumulator, PoolRejectedSnapshot, PoolSharesAccumulator,
     PoolSharesRecord, PoolSharesSnapshot, RejectedReason, ShareTotalsAccumulator, WorkerKey,
-    WorkerTotalsSnapshot,
+    WorkerTotalsRecord, WorkerTotalsSnapshot,
 };
 pub use buffer::{BufferRecord, NestedDeltaBuffer, NumberDeltaBuffer, RecordDeltaBuffer};
 pub use constants::{CHART_VISIBILITY_BUFFER_MS, MAX_REASONABLE_DIFFICULTY, SLOT_DURATION_MS};

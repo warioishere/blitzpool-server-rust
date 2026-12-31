@@ -696,7 +696,12 @@ async fn worker_chart_breaks_rejects_down_by_every_reason() {
 
 /// GET a path on a fresh router; returns status + parsed JSON body.
 async fn get_json(pool: PgPool, uri: &str) -> (StatusCode, serde_json::Value) {
-    let resp = build_router(minimal_state(pool))
+    get_json_from(build_router(minimal_state(pool)), uri).await
+}
+
+/// [`get_json`] on a given router, whose clones share one response cache.
+async fn get_json_from(router: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let resp = router
         .oneshot(
             Request::builder()
                 .uri(uri)
@@ -896,10 +901,11 @@ async fn best_difficulty_today_rejects_missing_or_out_of_window_since() {
 }
 
 /// `/worker-shares` lists the address's connected workers that have a
-/// lifetime row, in name order; a row of a worker without a session stays
-/// out, a connected worker without a row too.
+/// lifetime row, in name order; a row of a worker without a session is
+/// listed only with `includeDisconnected=true`, a connected worker without a
+/// row never. A reset reaches both cached answers.
 #[tokio::test]
-async fn worker_shares_lists_connected_workers_with_a_row_in_name_order() {
+async fn worker_shares_lists_workers_with_a_row_in_name_order() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;
     };
@@ -933,33 +939,82 @@ async fn worker_shares_lists_connected_workers_with_a_row_in_name_order() {
         .expect("seed client");
     }
     // rig_c is connected without a row; rig_gone has a row but no session.
-    for (worker, shares, rejected) in [
-        ("rig_a", 100.0, 1.0),
-        ("rig_b", 250.0, 3.0),
-        ("rig_gone", 9.0, 0.0),
+    for (worker, shares, rejected, best) in [
+        ("rig_gone", 9.0, 0.0, 7_000.0),
+        ("rig_b", 250.0, 3.0, 4_096.9),
+        ("rig_a", 100.0, 1.0, 512.0),
     ] {
         sqlx::query(
-            r#"INSERT INTO worker_shares_entity (address, "clientName", shares, "rejectedShares")
-               VALUES ($1, $2, $3, $4)"#,
+            r#"INSERT INTO worker_shares_entity
+                 (address, "clientName", shares, "rejectedShares", "bestDifficulty")
+               VALUES ($1, $2, $3, $4, $5)"#,
         )
         .bind(addr)
         .bind(worker)
         .bind(shares)
         .bind(rejected)
+        .bind(best)
         .execute(&pool)
         .await
         .expect("seed worker shares");
     }
 
-    let (status, body) = get_json(pool.clone(), &format!("/api/client/{addr}/worker-shares")).await;
+    let router = build_router(minimal_state(pool.clone()));
+    let uri = format!("/api/client/{addr}/worker-shares");
+    let all_uri = format!("{uri}?includeDisconnected=true");
+    let connected = get_json_from(router.clone(), &uri).await;
+    let all = get_json_from(router.clone(), &all_uri).await;
+    let reset = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/client/{addr}/reset"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("oneshot")
+        .status();
+    let connected_after = get_json_from(router.clone(), &uri).await;
+    let all_after = get_json_from(router, &all_uri).await;
     cleanup().await;
 
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let entry = |name: &str, shares: i64, rejected: i64, best: i64| {
+        serde_json::json!({
+            "workerName": name,
+            "totalShares": shares,
+            "totalRejected": rejected,
+            "bestDifficulty": best,
+        })
+    };
+    let ok = |entries: Vec<serde_json::Value>| (StatusCode::OK, serde_json::Value::Array(entries));
     assert_eq!(
-        body,
-        serde_json::json!([
-            {"workerName": "rig_a", "totalShares": 100, "totalRejected": 1},
-            {"workerName": "rig_b", "totalShares": 250, "totalRejected": 3},
+        connected,
+        ok(vec![
+            entry("rig_a", 100, 1, 512),
+            entry("rig_b", 250, 3, 4_096)
+        ])
+    );
+    assert_eq!(
+        all,
+        ok(vec![
+            entry("rig_a", 100, 1, 512),
+            entry("rig_b", 250, 3, 4_096),
+            entry("rig_gone", 9, 0, 7_000),
+        ])
+    );
+    assert_eq!(reset, StatusCode::OK);
+    assert_eq!(
+        connected_after,
+        ok(vec![entry("rig_a", 100, 1, 0), entry("rig_b", 250, 3, 0)])
+    );
+    assert_eq!(
+        all_after,
+        ok(vec![
+            entry("rig_a", 100, 1, 0),
+            entry("rig_b", 250, 3, 0),
+            entry("rig_gone", 9, 0, 0),
         ])
     );
 }

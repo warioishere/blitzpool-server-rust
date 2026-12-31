@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO worker_shares_entity\n             (address, \"clientName\", shares, \"rejectedShares\", \"bestDifficulty\")\n           SELECT * FROM UNNEST($1::varchar[], $2::varchar[], $3::double precision[],\n                                $4::double precision[], $5::double precision[])\n           ON CONFLICT (address, \"clientName\") DO UPDATE\n           SET shares          = worker_shares_entity.shares          + EXCLUDED.shares,\n               \"rejectedShares\" = worker_shares_entity.\"rejectedShares\" + EXCLUDED.\"rejectedShares\",\n               \"bestDifficulty\" = GREATEST(worker_shares_entity.\"bestDifficulty\", EXCLUDED.\"bestDifficulty\")",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "VarcharArray",
+        "VarcharArray",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b9b452b7eca4d8382699e0d4589d56f5d165038ff39b15f86d3679da5f2032b"
+}

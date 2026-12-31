@@ -361,19 +361,20 @@ where
 }
 
 /// One row in a `worker_shares_entity` bulk-upsert. Both deltas add to
-/// existing values; missing rows are inserted with the delta as the
-/// initial value.
+/// existing values, the best only ever raises the stored one; missing rows
+/// are inserted with these as the initial values.
 #[derive(Clone, Debug)]
 pub struct WorkerSharesUpsert {
     pub address: String,
     pub client_name: String,
     pub delta_shares: f64,
     pub delta_rejected_shares: f64,
+    pub best_difficulty: f64,
 }
 
-/// Bulk-upsert lifetime per-worker share + rejected-share totals.
-/// Composite PK `(address, clientName)`. On conflict, both fields
-/// accumulate.
+/// Bulk-upsert lifetime per-worker share + rejected-share totals and the
+/// worker's best difficulty. Composite PK `(address, clientName)`. On
+/// conflict the totals accumulate and the best takes the larger value.
 pub async fn bulk_upsert_worker_shares_entity<'e, E>(
     executor: E,
     rows: &[WorkerSharesUpsert],
@@ -388,17 +389,22 @@ where
     let client_names: Vec<String> = rows.iter().map(|r| r.client_name.clone()).collect();
     let shares: Vec<f64> = rows.iter().map(|r| r.delta_shares).collect();
     let rejected: Vec<f64> = rows.iter().map(|r| r.delta_rejected_shares).collect();
+    let bests: Vec<f64> = rows.iter().map(|r| r.best_difficulty).collect();
 
     let result = sqlx::query!(
-        r#"INSERT INTO worker_shares_entity (address, "clientName", shares, "rejectedShares")
-           SELECT * FROM UNNEST($1::varchar[], $2::varchar[], $3::double precision[], $4::double precision[])
+        r#"INSERT INTO worker_shares_entity
+             (address, "clientName", shares, "rejectedShares", "bestDifficulty")
+           SELECT * FROM UNNEST($1::varchar[], $2::varchar[], $3::double precision[],
+                                $4::double precision[], $5::double precision[])
            ON CONFLICT (address, "clientName") DO UPDATE
            SET shares          = worker_shares_entity.shares          + EXCLUDED.shares,
-               "rejectedShares" = worker_shares_entity."rejectedShares" + EXCLUDED."rejectedShares""#,
+               "rejectedShares" = worker_shares_entity."rejectedShares" + EXCLUDED."rejectedShares",
+               "bestDifficulty" = GREATEST(worker_shares_entity."bestDifficulty", EXCLUDED."bestDifficulty")"#,
         &addresses,
         &client_names,
         &shares,
         &rejected,
+        &bests,
     )
     .execute(executor)
     .await

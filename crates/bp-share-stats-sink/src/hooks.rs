@@ -69,9 +69,12 @@ impl SharedAcceptedShareSink for ShareStatsAcceptedSink {
             share.submission_difficulty,
             user_agent.as_deref(),
         );
-        self.accumulators
-            .share_totals
-            .add(address_id, worker.into_owned(), diff);
+        self.accumulators.share_totals.add(
+            address_id,
+            worker.into_owned(),
+            diff,
+            share.submission_difficulty,
+        );
     }
 }
 

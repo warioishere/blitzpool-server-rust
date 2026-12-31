@@ -762,38 +762,39 @@ async fn best_difficulty_upsert_empty_slice_is_noop() {
 // ── worker_shares_entity (composite-PK upsert) ──────────────────────
 
 #[tokio::test]
-async fn worker_shares_composite_pk_upsert_increments() {
+async fn worker_shares_upsert_adds_the_totals_and_only_raises_the_best() {
     let Some(pool) = bp_test_support::connect_pg_or_skip().await else {
         return;
     };
     let mut tx = pool.begin().await.expect("begin tx");
 
-    let rows = vec![WorkerSharesUpsert {
-        address: "test_ws_a".to_string(),
-        client_name: "worker_x".to_string(),
-        delta_shares: 100.0,
-        delta_rejected_shares: 1.5,
-    }];
-    bulk_upsert_worker_shares_entity(&mut *tx, &rows)
+    // Insert, a lower best, a higher best.
+    for (best, want) in [
+        (500.0, (100.0, 1.5, 500.0)),
+        (300.0, (200.0, 3.0, 500.0)),
+        (700.0, (300.0, 4.5, 700.0)),
+    ] {
+        let rows = [WorkerSharesUpsert {
+            address: "test_ws_a".to_string(),
+            client_name: "worker_x".to_string(),
+            delta_shares: 100.0,
+            delta_rejected_shares: 1.5,
+            best_difficulty: best,
+        }];
+        bulk_upsert_worker_shares_entity(&mut *tx, &rows)
+            .await
+            .expect("upsert");
+        let got: (f64, f64, f64) = sqlx::query_as(
+            r#"SELECT shares, "rejectedShares", "bestDifficulty" FROM worker_shares_entity
+               WHERE address = $1 AND "clientName" = $2"#,
+        )
+        .bind("test_ws_a")
+        .bind("worker_x")
+        .fetch_one(&mut *tx)
         .await
-        .expect("first");
-    bulk_upsert_worker_shares_entity(&mut *tx, &rows)
-        .await
-        .expect("second");
-
-    let row = sqlx::query(
-        r#"SELECT shares, "rejectedShares" FROM worker_shares_entity
-           WHERE address = $1 AND "clientName" = $2"#,
-    )
-    .bind("test_ws_a")
-    .bind("worker_x")
-    .fetch_one(&mut *tx)
-    .await
-    .expect("read");
-    let shares: f64 = row.get("shares");
-    let rejected: f64 = row.get("rejectedShares");
-    assert!((shares - 200.0).abs() < 0.01);
-    assert!((rejected - 3.0).abs() < 0.01);
+        .expect("read");
+        assert_eq!(got, want);
+    }
 
     tx.rollback().await.expect("rollback");
 }
