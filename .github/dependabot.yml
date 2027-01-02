@@ -14,3 +14,8 @@ updates:
       # follows sv2-apps (see UPSTREAM_DEPS.md), not the newest release.
       - dependency-name: async-channel
         update-types: ["version-update:semver-major"]
+      # Its key types are handed to stratum-apps and noise_sv2, so the 0.x
+      # version follows theirs (see UPSTREAM_DEPS.md). Both levels are listed so
+      # that a 0.x step is covered whichever way it is classified.
+      - dependency-name: secp256k1
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
